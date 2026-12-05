@@ -2574,6 +2574,9 @@ run_kace_installer_as_user() {
         KACE_STUDIO_PREFLIGHT_CONTEXT="$STUDIO_PREFLIGHT_CONTEXT"
         sh -c '
         cd "$HOME" || exit 1
+        # PAM may grant group writes for a private primary group.
+        # Remove group/other writes without relaxing a stricter caller mask.
+        umask g-w,o-w || exit 1
         if [ "${KACE_STUDIO_PREFLIGHT_CONTEXT:-0}" = "1" ]; then
             if ! IFS= read -r KACE_STUDIO_PREFLIGHT_PORT ||
                ! IFS= read -r KACE_STUDIO_PREFLIGHT_TOKEN ||
@@ -2626,6 +2629,7 @@ if [ "$(id -un)" != "$PRINTER_USER" ]; then
     fi
 else
     # Already running as printer user, run directly without sudo
+    umask g-w,o-w || exit 1
     tmp_script=$(mktemp /tmp/kace-install.XXXXXXXX) || exit 1
     if curl --fail --silent --show-error --location "$KACE_INSTALL_URL" -o "$tmp_script"; then
         actual_hash=$(sha256sum "$tmp_script" | cut -d" " -f1)
