@@ -1,7 +1,7 @@
-"""Bounded fan-reference preflight using an explicitly provisioned Klipper image.
+"""Bounded fan-reference preflight using a provisioned, isolated Klipper loader.
 
 A successful result covers object loading and fan reference resolution in the
-pinned image only. It does not attest the printer's Python environment, custom
+pinned runtime only. It does not attest the printer's Python environment, custom
 extensions, MCU or physical hardware. Infrastructure failures are unverified.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ import tempfile
 
 from core.managed_config import config_includes
 from core import klipper_preflight_engine as engine
+from core import klipper_preflight_pi as pi
 from core import studio_preflight
 from firmware.boards.upstream import load_klipper_source_contract
 
@@ -93,7 +94,7 @@ _sha = engine._sha
 
 def _check_pin():
     if load_klipper_source_contract().validated_commit != PIN:
-        raise RuntimeError("preflight image recipe does not match the configured Klipper pin")
+        raise RuntimeError("preflight loader does not match the configured Klipper pin")
 
 
 def _run(args, timeout):
@@ -132,10 +133,14 @@ def validate_plan(plan):
     try:
         _check_pin()
         if studio_preflight.configured():
+            if "KACE_PI_PREFLIGHT" in os.environ:
+                raise RuntimeError("conflicting Studio and printer-host preflight contexts")
             # Any bridge environment selects Studio, including partial settings.
             # A lost session or malformed receipt must never select Pi Docker.
             result = studio_preflight.validate_files(files, _studio_identity(), digest)
             return PreflightResult(**result)
+        if pi.selected():
+            return PreflightResult(**pi.validate_files(files, pin=PIN, worker=_WORKER))
         result = engine.validate_files(files, pin=PIN, recipe=_DOCKERFILE, worker=_WORKER,
                                        receipt_path=_receipt_path(), run=_run, sha=_sha,
                                        which=shutil.which, check_staged=_check_staged)

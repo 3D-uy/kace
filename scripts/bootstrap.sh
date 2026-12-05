@@ -81,6 +81,16 @@ log_err() {
     echo -e "${C_RED}✘  $1${C_RESET}" >&2
 }
 
+# Validate the selected route before provisioning software or changing services.
+if [[ -v KACE_PI_PREFLIGHT ]] && {
+    [[ $KACE_PI_PREFLIGHT != 1 ]] ||
+    [[ -n "${KACE_STUDIO_PREFLIGHT_PORT+x}${KACE_STUDIO_PREFLIGHT_TOKEN+x}${KACE_STUDIO_PREFLIGHT_SESSION+x}" ]]
+}; then
+    log_err "Invalid or conflicting Klipper validation mode."
+    emit_bootstrap_terminal "workflow_failed" "PREFLIGHT_CONTEXT_INVALID" 1
+    exit 1
+fi
+
 ensure_persistent_journal() {
     local config_dir="${1:-/etc/systemd/journald.conf.d}"
     local target="$config_dir/60-kace-diagnostics.conf"
@@ -150,8 +160,8 @@ FLUIDD_CONFIG_REF="807175d72e3a00cdc6b5e249444a4630e1e03a55"
 FLUIDD_CONFIG_URL="https://raw.githubusercontent.com/fluidd-core/fluidd-config/${FLUIDD_CONFIG_REF}/client.cfg"
 FLUIDD_CONFIG_SHA256="f5511c153c36ab21513c2f9d12d59a4e7f34fc403ea1d2c199d82d99925675c0"
 
-KACE_INSTALL_REF="7cd66e7985632670adb0c52fdaf5ad9f1ee16f84"
-KACE_INSTALL_SHA256="8321a6c9706e459dbcd8e6e29b7f8a847e2cac2c9ffd5401f6ffe268281da452"
+KACE_INSTALL_REF="bb3a15b8d079079cc47ff1ee9a3e6d130bb64445"
+KACE_INSTALL_SHA256="95039b3036e659bcd2b451f643b3b76860c25b1bfa37fe1e44bc2497e51430e1"
 KACE_INSTALL_URL="https://raw.githubusercontent.com/3D-uy/KACE/${KACE_INSTALL_REF}/install.sh"
 readonly KLIPPER_REPOSITORY KLIPPER_REF MOONRAKER_REPOSITORY MOONRAKER_REF
 readonly CROWSNEST_REPOSITORY CROWSNEST_REF MAINSAIL_VERSION MAINSAIL_URL MAINSAIL_SHA256
@@ -2546,13 +2556,27 @@ if [ -n "${KACE_STUDIO_PREFLIGHT_PORT+x}${KACE_STUDIO_PREFLIGHT_TOKEN+x}${KACE_S
 fi
 
 run_kace_installer_as_user() {
-    local -a command=(sudo -u "$PRINTER_USER" -i env
+    local -a pi_context=()
+    if [[ ${KACE_PI_PREFLIGHT:-} == 1 ]]; then pi_context+=(KACE_PI_PREFLIGHT=1); fi
+    # sudo -i re-parses its arguments through the login shell. That breaks
+    # the multiline sh program below and can swallow everything after a comment.
+    # Pass argv directly, retain the terminal, and start in the printer's home
+    # with only the launcher's reviewed environment.
+    local -a command=(sudo -H -u "$PRINTER_USER" /usr/bin/env -i
+        HOME="$PRINTER_HOME" USER="$PRINTER_USER" LOGNAME="$PRINTER_USER"
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
+        "${pi_context[@]}"
         KACE_INSTALL_URL="$KACE_INSTALL_URL"
         KACE_INSTALL_SHA256="$KACE_INSTALL_SHA256"
         KACE_SOURCE_REF="$KACE_INSTALL_REF"
         KACE_EXPECTED_COMMIT="$KACE_INSTALL_REF"
         KACE_STUDIO_PREFLIGHT_CONTEXT="$STUDIO_PREFLIGHT_CONTEXT"
         sh -c '
+        cd "$HOME" || exit 1
+        # PAM may grant group writes for a private primary group.
+        # Remove group/other writes without relaxing a stricter caller mask.
+        umask g-w,o-w || exit 1
         if [ "${KACE_STUDIO_PREFLIGHT_CONTEXT:-0}" = "1" ]; then
             if ! IFS= read -r KACE_STUDIO_PREFLIGHT_PORT ||
                ! IFS= read -r KACE_STUDIO_PREFLIGHT_TOKEN ||
@@ -2564,8 +2588,7 @@ run_kace_installer_as_user() {
             # Restore interactive input where available; first boot may lack a tty.
             if (: </dev/tty) 2>/dev/null; then exec </dev/tty; fi
         fi
-        tmp_script="/tmp/kace-install.sh"
-        rm -f "$tmp_script"
+        tmp_script=$(mktemp /tmp/kace-install.XXXXXXXX) || exit 1
         if curl --fail --silent --show-error --location "$KACE_INSTALL_URL" -o "$tmp_script"; then
             actual_hash=$(sha256sum "$tmp_script" | cut -d" " -f1)
             if [ "$actual_hash" = "$KACE_INSTALL_SHA256" ]; then
@@ -2581,6 +2604,7 @@ run_kace_installer_as_user() {
                 exit 1
             fi
         fi
+        rm -f "$tmp_script"
         exit 1
         '
     )
@@ -2605,8 +2629,8 @@ if [ "$(id -un)" != "$PRINTER_USER" ]; then
     fi
 else
     # Already running as printer user, run directly without sudo
-    tmp_script="/tmp/kace-install.sh"
-    rm -f "$tmp_script"
+    umask g-w,o-w || exit 1
+    tmp_script=$(mktemp /tmp/kace-install.XXXXXXXX) || exit 1
     if curl --fail --silent --show-error --location "$KACE_INSTALL_URL" -o "$tmp_script"; then
         actual_hash=$(sha256sum "$tmp_script" | cut -d" " -f1)
         if [ "$actual_hash" = "$KACE_INSTALL_SHA256" ]; then
@@ -2618,14 +2642,13 @@ else
             else
                 INSTALL_EXIT=$?
             fi
-            rm -f "$tmp_script"
         else
             echo "Error: KACE agent script integrity check failed." >&2
             echo "Expected: $KACE_INSTALL_SHA256" >&2
             echo "Got:      $actual_hash" >&2
-            rm -f "$tmp_script"
         fi
     fi
+    rm -f "$tmp_script"
 fi
 
 has_pending_checkpoint() {
@@ -2650,7 +2673,7 @@ raise SystemExit(0 if c and c["state"] != "COMPLETE" else 1)
 if [ "$INSTALL_OK" -ne 1 ]; then
     # The same principal owns the runtime and its non-mutating diagnostic.
     if has_pending_checkpoint; then
-        if [ "$STUDIO_PREFLIGHT_CONTEXT" = "1" ]; then
+        if [[ "$STUDIO_PREFLIGHT_CONTEXT" == 1 || ${KACE_PI_PREFLIGHT:-} == 1 ]]; then
             log_warn "KACE is installed. Continue the pending installation with 'Resume installation' in KACE Studio."
         else
             log_warn "KACE is installed. Continue the pending installation by running kace."

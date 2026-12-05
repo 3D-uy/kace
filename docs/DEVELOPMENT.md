@@ -61,14 +61,18 @@ metadata/overrides; an entry alone does not authorize generation or flashing.
 Required sensors, buses, cooling, displays and firmware reservations remain
 subject to their Python consumers and reviewed source evidence.
 
-Configuration publication also runs an isolated, pinned Klipper preflight for
-object loading and fan references. When launched by Studio, Docker runs on the
-Windows PC, not on the Pi. Studio prepares its pinned image before bootstrap,
-then KACE sends its effective tree through a session-scoped SSH reverse tunnel.
-`core/studio_preflight.py` uses Python's standard library only. The three
-`KACE_STUDIO_PREFLIGHT_{PORT,TOKEN,SESSION}` variables select this route; even a
-partial or stale context fails closed, with no fallback to Docker on the Pi.
-The response must match a fresh request ID, session, tree digest, Klipper pin and
+Before publication, KACE loads the reviewed configuration with an isolated,
+pinned Klipper and checks object loading and fan references. The Raspberry Pi
+installer prepares a private Klipper checkout and Python environment under
+`/opt/kace-preflight/<klipper-commit>`. Studio 0.6.0 selects this host validator
+with `KACE_PI_PREFLIGHT=1` for setup, resume and configuration-only mode. The
+loader runs with bubblewrap against staged files as the printer user. Failed
+preparation or validation stops publication. The PC needs no Docker engine.
+An interactive install on a Raspberry Pi also prepares this environment.
+
+Earlier Studio packages select their PC-hosted validator through a session-bound
+SSH reverse tunnel. For this legacy route, even partial or stale context fails
+closed. The response must match a fresh request ID, session, tree digest, Klipper pin and
 canonical-LF SHA-256 identities of the engine, recipe and worker. Publication
 uses protocol `kace-studio-preflight/v2`: both directions carry HMAC-SHA256 over
 canonical JSON with separate request/response domains. The private session key

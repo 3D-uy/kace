@@ -6,9 +6,9 @@
 
 **Guided printer configuration, firmware preparation and deployment for Klipper.**
 
-[![KACE version 0.10.0-rc.1](https://img.shields.io/badge/KACE-0.10.0--rc.1-e88c30?style=flat-square)](VERSION)
+[![KACE version 0.10.0-rc.2](https://img.shields.io/badge/KACE-0.10.0--rc.2-e88c30?style=flat-square)](VERSION)
 
-**KACE 0.10.0-rc.1 is available for controlled bench testing.** The pinned installer below installs runtime `7cd66e7`. The published candidate `ac4c6b2` passed CI, including the full Klipper configuration sweep. First boot on the Pi, MCU verification and printer commissioning still require a physical test. Applying a fresh configuration replaces the active root and can discard previous calibration and includes. Verify an external backup before applying it. [Candidate CI](https://github.com/3D-uy/kace/actions/runs/45678607330)
+**KACE 0.10.0-rc.2 is the printer-host runtime for Studio 0.6.0.** The verified installer below prepares Klipper validation on the connected Raspberry Pi. Applying a fresh configuration can replace existing calibration and includes. Verify an external backup before applying it.
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-d29b32?style=flat-square)](#project-status)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](docs/en/INSTALLATION.md)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-2d718f?style=flat-square)](LICENSE)
@@ -125,8 +125,8 @@ The downloaded installer must match the SHA-256 shown in the command before it r
 Requires `curl` and `sha256sum`. Review the script before running it.
 
 ```bash
-KACE_COMMIT='7cd66e7985632670adb0c52fdaf5ad9f1ee16f84'
-KACE_INSTALL_SHA256='8321a6c9706e459dbcd8e6e29b7f8a847e2cac2c9ffd5401f6ffe268281da452'
+KACE_COMMIT='bb3a15b8d079079cc47ff1ee9a3e6d130bb64445'
+KACE_INSTALL_SHA256='95039b3036e659bcd2b451f643b3b76860c25b1bfa37fe1e44bc2497e51430e1'
 installer=$(mktemp)
 trap 'rm -f "$installer"' EXIT
 curl -fsSLo "$installer" "https://raw.githubusercontent.com/3D-uy/KACE/${KACE_COMMIT}/install.sh" &&

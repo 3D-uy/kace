@@ -529,6 +529,49 @@ fi
 echo -e "${G}  ✔ Repository staged at ${ACTUAL_COMMIT}${R}"
 
 
+# A Pi uses its private validator by default. Existing Studio sessions carrying
+# the PC validation context retain that route when upgrading the installer.
+pc_context="${KACE_STUDIO_PREFLIGHT_PORT+x}${KACE_STUDIO_PREFLIGHT_TOKEN+x}${KACE_STUDIO_PREFLIGHT_SESSION+x}"
+prepare_pi=0
+if [[ -v KACE_PI_PREFLIGHT ]]; then
+    if [[ $KACE_PI_PREFLIGHT != 1 || -n $pc_context ]]; then
+        echo "Invalid or conflicting Klipper validation mode." >&2
+        exit 1
+    fi
+    prepare_pi=1
+elif [[ -z $pc_context ]]; then
+    for model in /proc/device-tree/model /sys/firmware/devicetree/base/model; do
+        if [[ -r $model ]] && grep -aq '^Raspberry Pi' "$model"; then
+            prepare_pi=1
+            break
+        fi
+    done
+fi
+if (( prepare_pi )); then
+    echo "Preparing isolated Klipper validation on the printer host..."
+    # Snapshot and hash the helper in a root-owned directory before running it
+    # with privilege. The normal runtime checkout belongs to the printer user.
+    _run_root /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /bin/bash -c '
+        set -euo pipefail
+        helper=$(mktemp /run/kace-prepare-preflight.XXXXXXXX)
+        trap "rm -f -- \"$helper\"" EXIT
+        cat > "$helper"
+        printf "%s  %s\n" "$1" "$helper" | sha256sum --check --status
+        /bin/bash "$helper"
+    ' kace-prepare 3b2dd59105040a74be6c19c78fe25cfda6768c5469af1cf2012e19493162ded4 < "$STAGING_DIR/core/setup_pi_preflight.sh"
+    # Check sandbox support as the account which will launch the CLI, before
+    # publishing a runtime that could never validate its generated files.
+    mounts=(--ro-bind /usr /usr)
+    for lib in /lib /lib32 /lib64; do
+        if [[ -d $lib ]]; then mounts+=(--ro-bind "$lib" "$lib"); fi
+    done
+    if ! /usr/bin/bwrap --unshare-all --die-with-parent --cap-drop ALL \
+            "${mounts[@]}" /usr/bin/true; then
+        echo "This host could not start isolated Klipper validation." >&2
+        exit 1
+    fi
+fi
+
 # ── Step 3: Install Python dependencies ──────────────────────
 echo -e "${C}[3/5]${R} Installing Python packages in isolated venv..."
 python3 -m venv "$STAGING_DIR/venv"
