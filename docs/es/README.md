@@ -6,9 +6,9 @@
 
 **Configuración guiada de impresoras, preparación de firmware y despliegue para Klipper.**
 
-[![KACE version 0.10.0-rc.1](https://img.shields.io/badge/KACE-0.10.0--rc.1-e88c30?style=flat-square)](../../VERSION)
+[![KACE version 0.10.0-rc.2](https://img.shields.io/badge/KACE-0.10.0--rc.2-e88c30?style=flat-square)](../../VERSION)
 
-**KACE 0.10.0-rc.1 está disponible para pruebas controladas en banco.** El instalador verificado de esta guía instala el runtime `7cd66e7`. La candidata publicada `ac4c6b2` pasó la CI, incluido el barrido completo de configuraciones de Klipper. El primer arranque de la Pi, la verificación de la MCU y la puesta en marcha de la impresora requieren una prueba física. Aplicar una configuración nueva reemplaza el archivo raíz activo y puede descartar calibraciones e includes anteriores. Verificá un respaldo externo antes de aplicarla. [CI de la candidata](https://github.com/3D-uy/kace/actions/runs/45678607330)
+**KACE 0.10.0-rc.2 es el runtime de la impresora para Studio 0.6.0.** El instalador verificado de esta guía prepara la validación de Klipper en la Raspberry Pi conectada. Aplicar una configuración nueva puede reemplazar calibraciones e includes anteriores. Verificá un respaldo externo antes de aplicarla.
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-d29b32?style=flat-square)](#estado-del-proyecto)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](../en/INSTALLATION.md)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-2d718f?style=flat-square)](../../LICENSE)
@@ -122,8 +122,8 @@ El comando verifica el SHA-256 del instalador descargado antes de ejecutarlo.
 Requiere `curl` y `sha256sum`. Revisa el script antes de ejecutarlo.
 
 ```bash
-KACE_COMMIT='7cd66e7985632670adb0c52fdaf5ad9f1ee16f84'
-KACE_INSTALL_SHA256='8321a6c9706e459dbcd8e6e29b7f8a847e2cac2c9ffd5401f6ffe268281da452'
+KACE_COMMIT='bb3a15b8d079079cc47ff1ee9a3e6d130bb64445'
+KACE_INSTALL_SHA256='95039b3036e659bcd2b451f643b3b76860c25b1bfa37fe1e44bc2497e51430e1'
 installer=$(mktemp)
 trap 'rm -f "$installer"' EXIT
 curl -fsSLo "$installer" "https://raw.githubusercontent.com/3D-uy/KACE/${KACE_COMMIT}/install.sh" &&

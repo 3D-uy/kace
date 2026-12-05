@@ -1,6 +1,6 @@
 # KACE release engineering guide
 
-KACE `0.10.0-rc.1` is available on `candidate/e2e-2026-11-25` for controlled hardware qualification. The published installer and runtime use `7cd66e7`, the bootstrap uses `d3a980e`, and the tested KACE branch head is `ac4c6b2`. Studio `05c2118` pins and verifies these inputs. Both candidate CI runs passed. Physical qualification and a tagged GitHub Release remain pending. [KACE CI](https://github.com/3D-uy/kace/actions/runs/45678607330) · [Studio CI](https://github.com/3D-uy/KACE-studio/actions/runs/45675094914) · [Hardware qualification](HARDWARE_TESTING.md)
+Studio 0.6.0 uses KACE `0.10.0-rc.2` at runtime and installer commit `bb3a15b8d079079cc47ff1ee9a3e6d130bb64445`. Initial setup prepares a pinned Klipper loader on the Raspberry Pi. The generated configuration is validated on the host before publication. Physical first boot, MCU identity and printer commissioning require a controlled hardware run. [Hardware qualification](HARDWARE_TESTING.md)
 
 ## Version source
 

@@ -49,7 +49,7 @@ jobs:
           /usr/bin/python3 -m venv "$RUNNER_TEMP/native-tests"
           "$RUNNER_TEMP/native-tests/bin/python" -m pip install --require-hashes -r requirements-dev.txt
           KACE_TEST_PI_PREFLIGHT=1 "$RUNNER_TEMP/native-tests/bin/python" -m pytest -v \
-            tests/unit/test_klipper_preflight_pi.py -k pinned_printer_host_loader
+            tests/unit/test_klipper_preflight_pi.py
 
 
   # ── Stage 1: Syntax check ────────────────────────────────────────────────────
