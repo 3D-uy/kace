@@ -81,6 +81,16 @@ log_err() {
     echo -e "${C_RED}✘  $1${C_RESET}" >&2
 }
 
+# Validate the selected route before provisioning software or changing services.
+if [[ -v KACE_PI_PREFLIGHT ]] && {
+    [[ $KACE_PI_PREFLIGHT != 1 ]] ||
+    [[ -n "${KACE_STUDIO_PREFLIGHT_PORT+x}${KACE_STUDIO_PREFLIGHT_TOKEN+x}${KACE_STUDIO_PREFLIGHT_SESSION+x}" ]]
+}; then
+    log_err "Invalid or conflicting Klipper validation mode."
+    emit_bootstrap_terminal "workflow_failed" "PREFLIGHT_CONTEXT_INVALID" 1
+    exit 1
+fi
+
 ensure_persistent_journal() {
     local config_dir="${1:-/etc/systemd/journald.conf.d}"
     local target="$config_dir/60-kace-diagnostics.conf"
@@ -2546,7 +2556,10 @@ if [ -n "${KACE_STUDIO_PREFLIGHT_PORT+x}${KACE_STUDIO_PREFLIGHT_TOKEN+x}${KACE_S
 fi
 
 run_kace_installer_as_user() {
+    local -a pi_context=()
+    if [[ ${KACE_PI_PREFLIGHT:-} == 1 ]]; then pi_context+=(KACE_PI_PREFLIGHT=1); fi
     local -a command=(sudo -u "$PRINTER_USER" -i env
+        "${pi_context[@]}"
         KACE_INSTALL_URL="$KACE_INSTALL_URL"
         KACE_INSTALL_SHA256="$KACE_INSTALL_SHA256"
         KACE_SOURCE_REF="$KACE_INSTALL_REF"
@@ -2650,7 +2663,7 @@ raise SystemExit(0 if c and c["state"] != "COMPLETE" else 1)
 if [ "$INSTALL_OK" -ne 1 ]; then
     # The same principal owns the runtime and its non-mutating diagnostic.
     if has_pending_checkpoint; then
-        if [ "$STUDIO_PREFLIGHT_CONTEXT" = "1" ]; then
+        if [[ "$STUDIO_PREFLIGHT_CONTEXT" == 1 || ${KACE_PI_PREFLIGHT:-} == 1 ]]; then
             log_warn "KACE is installed. Continue the pending installation with 'Resume installation' in KACE Studio."
         else
             log_warn "KACE is installed. Continue the pending installation by running kace."
