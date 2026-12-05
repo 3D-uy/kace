@@ -2558,7 +2558,14 @@ fi
 run_kace_installer_as_user() {
     local -a pi_context=()
     if [[ ${KACE_PI_PREFLIGHT:-} == 1 ]]; then pi_context+=(KACE_PI_PREFLIGHT=1); fi
-    local -a command=(sudo -u "$PRINTER_USER" -i env
+    # sudo -i re-parses its arguments through the login shell. That breaks
+    # the multiline sh program below and can swallow everything after a comment.
+    # Pass argv directly, retain the terminal, and start in the printer's home
+    # with only the launcher's reviewed environment.
+    local -a command=(sudo -H -u "$PRINTER_USER" /usr/bin/env -i
+        HOME="$PRINTER_HOME" USER="$PRINTER_USER" LOGNAME="$PRINTER_USER"
+        PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+        LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}"
         "${pi_context[@]}"
         KACE_INSTALL_URL="$KACE_INSTALL_URL"
         KACE_INSTALL_SHA256="$KACE_INSTALL_SHA256"
@@ -2566,6 +2573,7 @@ run_kace_installer_as_user() {
         KACE_EXPECTED_COMMIT="$KACE_INSTALL_REF"
         KACE_STUDIO_PREFLIGHT_CONTEXT="$STUDIO_PREFLIGHT_CONTEXT"
         sh -c '
+        cd "$HOME" || exit 1
         if [ "${KACE_STUDIO_PREFLIGHT_CONTEXT:-0}" = "1" ]; then
             if ! IFS= read -r KACE_STUDIO_PREFLIGHT_PORT ||
                ! IFS= read -r KACE_STUDIO_PREFLIGHT_TOKEN ||
@@ -2577,8 +2585,7 @@ run_kace_installer_as_user() {
             # Restore interactive input where available; first boot may lack a tty.
             if (: </dev/tty) 2>/dev/null; then exec </dev/tty; fi
         fi
-        tmp_script="/tmp/kace-install.sh"
-        rm -f "$tmp_script"
+        tmp_script=$(mktemp /tmp/kace-install.XXXXXXXX) || exit 1
         if curl --fail --silent --show-error --location "$KACE_INSTALL_URL" -o "$tmp_script"; then
             actual_hash=$(sha256sum "$tmp_script" | cut -d" " -f1)
             if [ "$actual_hash" = "$KACE_INSTALL_SHA256" ]; then
@@ -2594,6 +2601,7 @@ run_kace_installer_as_user() {
                 exit 1
             fi
         fi
+        rm -f "$tmp_script"
         exit 1
         '
     )
@@ -2618,8 +2626,7 @@ if [ "$(id -un)" != "$PRINTER_USER" ]; then
     fi
 else
     # Already running as printer user, run directly without sudo
-    tmp_script="/tmp/kace-install.sh"
-    rm -f "$tmp_script"
+    tmp_script=$(mktemp /tmp/kace-install.XXXXXXXX) || exit 1
     if curl --fail --silent --show-error --location "$KACE_INSTALL_URL" -o "$tmp_script"; then
         actual_hash=$(sha256sum "$tmp_script" | cut -d" " -f1)
         if [ "$actual_hash" = "$KACE_INSTALL_SHA256" ]; then
@@ -2631,14 +2638,13 @@ else
             else
                 INSTALL_EXIT=$?
             fi
-            rm -f "$tmp_script"
         else
             echo "Error: KACE agent script integrity check failed." >&2
             echo "Expected: $KACE_INSTALL_SHA256" >&2
             echo "Got:      $actual_hash" >&2
-            rm -f "$tmp_script"
         fi
     fi
+    rm -f "$tmp_script"
 fi
 
 has_pending_checkpoint() {
