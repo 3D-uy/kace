@@ -7,7 +7,7 @@ uncommitted changes or current CI, packaging or physical qualification.
 
 [README](README.md) covers current usage; [ROADMAP](ROADMAP.md) covers pending work.
 
-## [0.10.0] - 2026-12-05
+## [0.10.0-rc.2] - 2026-12-05
 
 - Prepare a pinned Klipper environment on Raspberry Pi hosts during installation. Studio 0.6.0 uses the same environment for initial installation, recovery and configuration changes.
 - Run the loader against private copies of the reviewed files. Failed provisioning or an unavailable sandbox prevents publication.
