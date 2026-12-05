@@ -38,19 +38,54 @@ jobs:
           ref: ${{ env.RUNTIME_SHA }}
           persist-credentials: false
 
+      - name: Prepare a Debian Trixie ARM64 printer host
+        run: |
+          set -euo pipefail
+          # The loader inside the disposable host creates its own isolated namespaces.
+          # Pass only the source archive into the guest, with no host mounts or Docker socket.
+          docker run -d --name kace-native-pi --platform linux/arm64 --cap-add SYS_ADMIN \
+            --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 sleep infinity
+          docker exec kace-native-pi bash -eu -c '
+            . /etc/os-release
+            test "$VERSION_CODENAME" = trixie
+            test "$(dpkg --print-architecture)" = arm64
+            test ! -e /var/run/docker.sock
+            if command -v docker; then exit 1; fi
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends sudo ca-certificates
+            useradd --create-home --shell /bin/bash printer
+            echo "printer ALL=(root) NOPASSWD: ALL" > /etc/sudoers.d/printer
+            chmod 0440 /etc/sudoers.d/printer
+            mkdir /review
+          '
+          git archive "$RUNTIME_SHA" | docker exec -i kace-native-pi tar -xf - -C /review
+
       - name: Install the reviewed runtime as the printer user
         run: |
-          KACE_PI_PREFLIGHT=1 KACE_NO_LAUNCH=1 KACE_SOURCE_REF="$RUNTIME_SHA" \
-            KACE_EXPECTED_COMMIT="$RUNTIME_SHA" bash install.sh
-          test "$(git -C "$HOME/kace" rev-parse HEAD)" = "$RUNTIME_SHA"
+          docker exec --user printer --workdir /review -e HOME=/home/printer \
+            -e KACE_PI_PREFLIGHT=1 -e KACE_NO_LAUNCH=1 \
+            -e KACE_SOURCE_REF="$RUNTIME_SHA" -e KACE_EXPECTED_COMMIT="$RUNTIME_SHA" \
+            kace-native-pi bash -eu -c '
+              test "$(id -u)" -ne 0
+              bash install.sh
+              test "$(git -C "$HOME/kace" rev-parse HEAD)" = "$KACE_EXPECTED_COMMIT"
+            '
 
-      - name: Load and reject real configurations through the isolated host validator
+      - name: Load and reject real configurations using the installed runtime
         run: |
-          /usr/bin/python3 -m venv "$RUNNER_TEMP/native-tests"
-          "$RUNNER_TEMP/native-tests/bin/python" -m pip install --require-hashes -r requirements-dev.txt
-          KACE_TEST_PI_PREFLIGHT=1 "$RUNNER_TEMP/native-tests/bin/python" -m pytest -v \
-            tests/unit/test_klipper_preflight_pi.py
+          docker exec --user printer --workdir /home/printer -e HOME=/home/printer \
+            -e KACE_TEST_PI_PREFLIGHT=1 kace-native-pi bash -eu -c '
+              python3 -m venv native-tests
+              native-tests/bin/python -m pip install --require-hashes -r /review/requirements-dev.txt
+              mkdir checks
+              cp /review/tests/unit/test_klipper_preflight_pi.py checks/
+              PYTHONPATH="$HOME/kace" native-tests/bin/python -m pytest -v checks/
+            '
 
+      - name: Remove the disposable host
+        if: always()
+        run: docker rm -f kace-native-pi
 
   # ── Stage 1: Syntax check ────────────────────────────────────────────────────
   lint:
