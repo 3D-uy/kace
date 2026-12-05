@@ -8,7 +8,7 @@
 
 [![KACE version 0.10.0-rc.1](https://img.shields.io/badge/KACE-0.10.0--rc.1-e88c30?style=flat-square)](VERSION)
 
-**Source candidate 0.10.0-rc.1 is in preparation and has not been published.** The installer example below targets this candidate; do not run it until its immutable remote inputs have been published and verified. New installation and configuration publication replace the active root with a reviewed fresh tree; old calibration and includes are not merged automatically. Review external backups and manual qualification before use.
+**KACE 0.10.0-rc.1 is available for controlled bench testing.** The pinned installer below installs runtime `7cd66e7`. The published candidate `ac4c6b2` passed CI, including the full Klipper configuration sweep. First boot on the Pi, MCU verification and printer commissioning still require a physical test. Applying a fresh configuration replaces the active root and can discard previous calibration and includes. Verify an external backup before applying it. [Candidate CI](https://github.com/3D-uy/kace/actions/runs/45678607330)
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-d29b32?style=flat-square)](#project-status)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](docs/en/INSTALLATION.md)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-2d718f?style=flat-square)](LICENSE)
@@ -117,7 +117,7 @@ For a fresh Pi, start with [KACE Studio](#kace-studio) or the [manual host prepa
 ### 🔒 Verified / pinned installation
 
 For a fixed candidate with installer checksum verification, use the command below.
-Its C0 reference must be published and verified before use.
+The downloaded installer must match the SHA-256 shown in the command before it runs.
 
 <details>
 <summary>Show the pinned installer command</summary>

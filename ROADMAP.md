@@ -16,11 +16,11 @@ offset without discarding that evidence. Qualification must still exercise the e
 saved correction and full activation/verification on the exact candidate; these
 checks do not calibrate the probe or complete an installation by themselves.
 
-## Source remediation status — 2026-11-15
+## Source remediation status — 2026-11-25
 
 Fresh installation, durable receipts, recoverable runtime publication, explicit printable-area confirmation and force_move disabled by default are now implemented in this working tree. The software screen describes the new configuration; the probe instruction already passes local presentation checks. The items below retain their qualification order and historical rationale, not a claim that these source changes are still absent. Physical bed dimensions are unknown; usable coordinates need external evidence and operator confirmation.
 
-Local regressions do not qualify the installed runtime or distributed EXE. Pending gates include immutable source/package alignment, GitHub Actions on a clean runner, Pi 3B measurements, actual Up-arrow behavior, MCU/reset diagnosis and manual E2E. Existing legacy launchers/direct Python sessions do not participate in the new runtime-update lock: stop those sessions before a controlled update. Do not perform a real update based only on these source checks.
+On November 25 the published KACE runtime, installer and bootstrap were verified against Studio’s contract. Both candidate CI runs passed. The remaining bench checks include Pi 3B measurements, the Up arrow in a real terminal, MCU reset diagnosis and the full physical installation. Stop legacy launchers and direct Python sessions before a controlled update because they do not acquire the runtime-update lock. [KACE CI](https://github.com/3D-uy/kace/actions/runs/45678607330) · [Studio CI](https://github.com/3D-uy/KACE-studio/actions/runs/45675094914)
 
 ## 🧭 Priorities
 

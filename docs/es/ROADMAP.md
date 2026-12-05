@@ -17,11 +17,11 @@ cancelación, corrección guardada y activación/verificación completas sobre e
 candidato exacto; estas comprobaciones no calibran la sonda ni completan solas
 una instalación.
 
-## Estado de correcciones en código — 2026-11-15
+## Estado de correcciones en código — 2026-11-25
 
 Este árbol ya implementa instalación fresca, recibos durables, publicación recuperable del runtime, confirmación explícita del área imprimible y force_move desactivado por defecto. Software describe la configuración nueva; la indicación de sonda ya pasa comprobaciones locales de presentación. Los puntos siguientes conservan el orden de calificación y la justificación histórica, no significan que estos cambios aún falten en código. Las dimensiones físicas de cama son desconocidas; las coordenadas utilizables requieren evidencia externa y confirmación del usuario.
 
-Las regresiones locales no califican el runtime instalado ni el EXE distribuido. Quedan alineación inmutable de fuentes/paquete, GitHub Actions en runner limpio, mediciones Pi 3B, flecha arriba real, diagnóstico MCU/reinicio y E2E manuales. Los lanzadores antiguos y las sesiones Python directas no participan del nuevo lock del actualizador: detener esas sesiones antes de una actualización controlada. Estas pruebas de código no autorizan una actualización real.
+El 25 de noviembre se verificaron el runtime, el instalador y el bootstrap publicados de KACE contra el contrato de Studio. Las dos candidatas pasaron la CI. En banco quedan las mediciones de la Pi 3B, la flecha arriba en una terminal real, el diagnóstico del reinicio de la MCU y la instalación física completa. Antes de una actualización controlada, detené los lanzadores antiguos y las sesiones directas de Python porque no adquieren el bloqueo del actualizador. [CI de KACE](https://github.com/3D-uy/kace/actions/runs/45678607330) · [CI de Studio](https://github.com/3D-uy/KACE-studio/actions/runs/45675094914)
 
 ## 🧭 Prioridades
 

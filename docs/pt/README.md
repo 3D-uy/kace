@@ -8,7 +8,7 @@
 
 [![KACE version 0.10.0-rc.1](https://img.shields.io/badge/KACE-0.10.0--rc.1-e88c30?style=flat-square)](../../VERSION)
 
-**O candidato de código 0.10.0-rc.1 está em preparação e não foi publicado.** O exemplo de instalador abaixo aponta para este candidato; não o execute até publicar e verificar suas entradas remotas imutáveis. A instalação e publicação de configuração substituem a raiz ativa por uma árvore nova revisada; não incorporam automaticamente a calibração nem os includes anteriores. Revise os backups externos e a qualificação manual antes de usar.
+**O KACE 0.10.0-rc.1 está disponível para testes controlados em bancada.** O instalador verificado deste guia instala o runtime `7cd66e7`. A candidata publicada `ac4c6b2` passou na CI, incluindo a validação completa das configurações do Klipper. A primeira inicialização do Pi, a verificação da MCU e a colocação da impressora em serviço ainda exigem um teste físico. Aplicar uma configuração nova substitui o arquivo raiz ativo e pode descartar calibrações e includes anteriores. Verifique um backup externo antes de aplicá-la. [CI da candidata](https://github.com/3D-uy/kace/actions/runs/45678607330)
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-d29b32?style=flat-square)](#estado-do-projeto)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](../en/INSTALLATION.md)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-2d718f?style=flat-square)](../../LICENSE)
@@ -113,7 +113,7 @@ Para um Pi novo, comece pelo [KACE Studio](#kace-studio) ou pela [preparação m
 ### 🔒 Instalação verificada / pinned
 
 Para usar um candidato fixo com verificação do checksum do instalador, utilize o comando abaixo.
-Sua referência C0 deve ser publicada e verificada antes do uso.
+O comando verifica o SHA-256 do instalador baixado antes de executá-lo.
 
 <details>
 <summary>Mostrar o comando de instalação fixada</summary>
