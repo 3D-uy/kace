@@ -41,15 +41,26 @@ jobs:
       - name: Prepare a Debian Trixie ARM64 printer host
         run: |
           set -euo pipefail
+          # Noble's default unconfined profile denies capabilities in new user namespaces.
+          # Only this disposable guest receives the Debian-style user namespace policy.
+          sysctl kernel.apparmor_restrict_unprivileged_userns
+          cat > "$RUNNER_TEMP/kace-native-pi.apparmor" <<'PROFILE'
+          abi <abi/4.0>,
+          profile kace-native-pi flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r "$RUNNER_TEMP/kace-native-pi.apparmor"
           # The loader inside the disposable host creates its own isolated namespaces.
           # Pass only the source archive into the guest, with no host mounts or Docker socket.
           docker run -d --name kace-native-pi --platform linux/arm64 --cap-add SYS_ADMIN \
-            --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            --security-opt seccomp=unconfined --security-opt apparmor=kace-native-pi \
             debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 sleep infinity
           docker exec kace-native-pi bash -eu -c '
             . /etc/os-release
             test "$VERSION_CODENAME" = trixie
             test "$(dpkg --print-architecture)" = arm64
+            cat /proc/self/attr/current
             test ! -e /var/run/docker.sock
             if command -v docker; then exit 1; fi
             apt-get update -qq
@@ -60,10 +71,11 @@ jobs:
             mkdir /review
           '
           git archive "$RUNTIME_SHA" | docker exec -i kace-native-pi tar -xf - -C /review
+          echo "PI_TEST_HOME=$(docker exec kace-native-pi getent passwd printer | cut -d: -f6)" >> "$GITHUB_ENV"
 
       - name: Install the reviewed runtime as the printer user
         run: |
-          docker exec --user printer --workdir /review -e HOME=/home/printer \
+          docker exec --user printer --workdir /review -e HOME="$PI_TEST_HOME" \
             -e KACE_PI_PREFLIGHT=1 -e KACE_NO_LAUNCH=1 \
             -e KACE_SOURCE_REF="$RUNTIME_SHA" -e KACE_EXPECTED_COMMIT="$RUNTIME_SHA" \
             kace-native-pi bash -eu -c '
@@ -74,7 +86,7 @@ jobs:
 
       - name: Load and reject real configurations using the installed runtime
         run: |
-          docker exec --user printer --workdir /home/printer -e HOME=/home/printer \
+          docker exec --user printer --workdir "$PI_TEST_HOME" -e HOME="$PI_TEST_HOME" \
             -e KACE_TEST_PI_PREFLIGHT=1 kace-native-pi bash -eu -c '
               python3 -m venv native-tests
               native-tests/bin/python -m pip install --require-hashes -r /review/requirements-dev.txt
@@ -83,9 +95,15 @@ jobs:
               PYTHONPATH="$HOME/kace" native-tests/bin/python -m pytest -v checks/
             '
 
+      - name: Report outer kernel namespace restrictions on failure
+        if: failure()
+        run: sudo journalctl -k -b --grep='apparmor="DENIED".*(userns|bwrap|capable)' -n 20 --no-pager
+
       - name: Remove the disposable host
         if: always()
-        run: docker rm -f kace-native-pi
+        run: |
+          docker rm -f kace-native-pi
+          sudo apparmor_parser -R "$RUNNER_TEMP/kace-native-pi.apparmor"
 
   # ── Stage 1: Syntax check ────────────────────────────────────────────────────
   lint:
