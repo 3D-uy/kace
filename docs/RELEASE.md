@@ -1,6 +1,6 @@
 # KACE release engineering guide
 
-KACE is currently pre-1.0. The `0.9.4-rc.3` candidate is for controlled hardware qualification, not a stable compatibility promise. See [HARDWARE_TESTING.md](HARDWARE_TESTING.md) for the qualification sequence and operational limits.
+KACE `0.10.0-rc.1` is available on `candidate/e2e-2026-11-25` for controlled hardware qualification. The published installer and runtime use `7cd66e7`, the bootstrap uses `d3a980e`, and the tested KACE branch head is `ac4c6b2`. Studio `05c2118` pins and verifies these inputs. Both candidate CI runs passed. Physical qualification and a tagged GitHub Release remain pending. [KACE CI](https://github.com/3D-uy/kace/actions/runs/45678607330) · [Studio CI](https://github.com/3D-uy/KACE-studio/actions/runs/45675094914) · [Hardware qualification](HARDWARE_TESTING.md)
 
 ## Version source
 

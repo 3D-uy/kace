@@ -127,9 +127,19 @@ class DeploymentTimeouts:
 class ConfigArtifact:
     local_path: str
     remote_name: str
+    expected_content: Optional[bytes] = None
+
+    def read_content(self) -> bytes:
+        with open(self.local_path, "rb") as source:
+            content = source.read()
+        if self.expected_content is not None and content != self.expected_content:
+            raise ValueError(f"staged configuration changed: {self.remote_name}")
+        return content
 
     @property
     def sha256(self) -> str:
+        if self.expected_content is not None:
+            return hashlib.sha256(self.expected_content).hexdigest()
         digest = hashlib.sha256()
         with open(self.local_path, "rb") as source:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
@@ -190,7 +200,12 @@ class JsonEventSink:
 
 
 class Deployer:
-    """Execute one firmware/config transaction from physical reboot to DONE."""
+    """Execute one firmware/config transaction from physical reboot to DONE.
+
+    ``verify_active_configuration`` must raise when the loaded configuration
+    cannot be matched to the reviewed plan. It runs only after activation;
+    ``verify_config_state`` checks published files, including before restart.
+    """
 
     POLL_INTERVAL_S = 1.0
     POLL_BACKOFF_MAX_S = 5.0
@@ -213,6 +228,7 @@ class Deployer:
         snapshot_loader: Optional[Callable[[], object]] = None,
         before_config_upload: Optional[Callable[[], object]] = None,
         verify_config_state: Optional[Callable[[], object]] = None,
+        verify_active_configuration: Optional[Callable[[], object]] = None,
         firmware_copy: Optional[Callable[[], bool]] = None,
         firmware_deploy: Optional[Callable[[], object]] = None,
         monitor_before_firmware: bool = False,
@@ -233,6 +249,7 @@ class Deployer:
         self.snapshot_loader = snapshot_loader
         self.before_config_upload = before_config_upload
         self.verify_config_state = verify_config_state
+        self.verify_active_configuration = verify_active_configuration
         self.firmware_copy = firmware_copy
         self.firmware_deploy = firmware_deploy
         self.monitor_before_firmware = monitor_before_firmware
@@ -418,7 +435,11 @@ class Deployer:
         names = tuple(self._attempted_config_writes)
         verify_snapshot_restored(self.snapshot, self.client.read_config_files(names), names)
 
-    def _rollback(self) -> tuple[bool, str]:
+    def _rollback(self) -> tuple[Optional[bool], str]:
+        # A failed verification or pre-write read can occur with no upload
+        # attempt. Restarting then could activate an external, unreviewed edit.
+        if not self._attempted_config_writes:
+            return None, "no configuration files were written"
         if self.snapshot is None:
             return False, "no pre-deployment snapshot is available"
         self._transition(DeployState.ROLLING_BACK, "restoring previous configuration")
@@ -463,6 +484,11 @@ class Deployer:
         config_write_started = False
         self._attempted_config_writes = {}
         try:
+            if not callable(self.verify_active_configuration):
+                return self._result(
+                    DeployState.FAILED_PRECONDITION,
+                    "active configuration verifier unavailable; firmware deployment was not started",
+                )
             if self.snapshot_loader is not None:
                 self._transition(DeployState.BACKUP, "capturing pre-deployment configuration")
                 self.snapshot = self.snapshot_loader()
@@ -713,7 +739,20 @@ class Deployer:
                         f"{exc}; no configuration files were written",
                         versions,
                     )
-            for artifact in sorted(self.manifest.artifacts(), key=lambda item: (item.remote_name == "printer.cfg", item.remote_name)):
+            # Read and validate the very bytes that will be passed to the
+            # transport. Checking the staging paths alone leaves a race between
+            # the check and the later read. Read all files before any upload.
+            try:
+                staged = [(item, item.read_content()) for item in sorted(
+                    self.manifest.artifacts(),
+                    key=lambda item: (item.remote_name == "printer.cfg", item.remote_name),
+                )]
+            except (OSError, ValueError) as exc:
+                return self._result(
+                    DeployState.FAILED_PRECONDITION,
+                    f"{exc}; no configuration files were written", versions,
+                )
+            for artifact, content in staged:
                 name = artifact.remote_name
                 if self.snapshot is None or name not in (
                     set(self.snapshot.config_files) | set(self.snapshot.missing_files)
@@ -724,8 +763,7 @@ class Deployer:
                     raise RuntimeError(f"Concurrent configuration modification detected: {name}")
                 # An interrupted upload may have written before returning.
                 config_write_started = True
-                with open(artifact.local_path, "rb") as source:
-                    self._attempted_config_writes[artifact.remote_name] = source.read()
+                self._attempted_config_writes[artifact.remote_name] = content
                 self.client.upload_config_if_unchanged(
                     self._attempted_config_writes[name], name, self.snapshot.config_files.get(name))
 
@@ -772,6 +810,20 @@ class Deployer:
                         f"firmware identity changed or is unavailable after activation; {rollback_detail}",
                         versions, rollback_ok,
                     )
+            # Loaded configuration is a post-activation contract. Upload byte
+            # verification also runs before restart and cannot establish it.
+            try:
+                self.verify_active_configuration()
+            except Exception as exc:
+                if config_write_started:
+                    rollback_ok, rollback_detail = self._rollback()
+                else:
+                    rollback_ok, rollback_detail = None, "no configuration files were written"
+                return self._result(
+                    DeployState.CONFIG_ERROR,
+                    f"active configuration verification failed: {exc}; {rollback_detail}",
+                    versions, rollback_ok,
+                )
             upload_ok, detail = self._verify_uploads()
             if not upload_ok:
                 rollback_ok, rollback_detail = self._rollback()

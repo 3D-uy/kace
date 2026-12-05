@@ -6,7 +6,9 @@
 
 **Guided printer configuration, firmware preparation and deployment for Klipper.**
 
-[![KACE version 0.9.4-rc.3](https://img.shields.io/badge/KACE-0.9.4--rc.3-e88c30?style=flat-square)](VERSION)
+[![KACE version 0.10.0-rc.1](https://img.shields.io/badge/KACE-0.10.0--rc.1-e88c30?style=flat-square)](VERSION)
+
+**KACE 0.10.0-rc.1 is available for controlled bench testing.** The pinned installer below installs runtime `7cd66e7`. The published candidate `ac4c6b2` passed CI, including the full Klipper configuration sweep. First boot on the Pi, MCU verification and printer commissioning still require a physical test. Applying a fresh configuration replaces the active root and can discard previous calibration and includes. Verify an external backup before applying it. [Candidate CI](https://github.com/3D-uy/kace/actions/runs/45678607330)
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-d29b32?style=flat-square)](#project-status)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](docs/en/INSTALLATION.md)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-2d718f?style=flat-square)](LICENSE)
@@ -33,7 +35,7 @@ Its terminal wizard prepares MCU firmware where supported and takes you through 
 | 🔌 **Select hardware** | Board/MCU selection, motors, probes, thermistors and fans. |
 | 📄 **Generate configuration** | `printer.cfg` and applicable macros in `~/kace/`, built from reviewed profiles and your answers. |
 | ⚙️ **Prepare firmware** | Builds for declared MCU targets, with the available delivery method and any required manual steps. |
-| 🔎 **Review changes** | Configuration differences before application, with supported calibration values and user-owned sections preserved. |
+| 🔎 **Review changes** | Review the new configuration and backups before publication; fresh installation does not merge old calibration or includes. |
 | ✅ **Apply and verify** | Host deployment, activation checks and required firmware identity checks. |
 
 <a id="a-look-at-the-wizard"></a>
@@ -43,6 +45,27 @@ Its terminal wizard prepares MCU firmware where supported and takes you through 
 
 The terminal wizard offers **English, Spanish and Portuguese**, with **Beginner** and **Advanced** modes.
 
+The profile editor lets you **keep or invert each motor's rotation** relative to
+its board/socket `dir_pin`, including independent Z motors and the extruder. The
+no-profile route offers the same choice. It changes only the leading `!`, keeps
+homing and geometry separate, and still requires physical direction checks.
+
+Editor options occupy one terminal line, with short hints and full explanations
+when opened. Motor directions are selected individually. The brief probe-polarity
+guide keeps the existing menu; an unknown signal stays provisional for later checks.
+
+Initial installations place the selected `macros.cfg` beside `printer.cfg`, with
+its include near the top after Mainsail. Guided probe comments align beside their
+parameters. Deferred Z calibration keeps a brief travel review and explicit physical
+confirmation when needed. Activation failures show their observed cause; restart
+verification allows the previous Klipper error to clear within the existing timeout.
+
+In the current source, selection numbers and inline recommendations use light yellow and turquoise questions use normal weight. Catalogs show a numbered preview sized to the terminal, a visible result count, optional filtering over the complete catalog and Back/Quit; printer selection requires an explicit choice. Menus retain their continuous layout, boxed explanations and probe diagram, with text wrapping to the terminal width. Profile and probe reviews explain the displayed parameters. Homing choices reviewed in the profile are reused unless the automatic direction remains ambiguous. Back returns to an interactive step. The generated-configuration summary identifies application and installation verification as pending. Crowsnest reports observed service state in aligned columns; presence alone does not establish who installed it.
+
+Board selection starts with exact-MCU candidates; searching other boards is explicit. Printer search asks for a name first, then numbers visible matches from one. Fresh installation reviews and validates the new tree, backs up existing files outside active includes and does not merge old SAVE_CONFIG, calibration or includes. Unrelated files are not deleted. Legacy reconciliation APIs retain their preservation contract, but are not the default guided installation policy.
+
+Fresh installation excludes previous probe branches from the active generated tree. Omitted macros become an inert file, with original bytes retained in the backup. Validation applies to the complete new tree; its calibration must be reviewed for that configuration. Firmware and generated summaries keep aligned white values, normal turquoise headings and spacing between groups.
+
 > **Hardware selection** → **Guided configuration** → **Check geometry**<br>
 > → **Firmware steps** → **Generate Klipper config** → **Review** → **Apply** → **Verify**
 
@@ -51,7 +74,11 @@ Firmware steps depend on the selected supported target and workflow.
 With probe-based Z homing, KACE checks that the probe's trigger offset lies inside
 the Z travel limits before preparing firmware. An incompatible imported minimum
 requires an explicit review; KACE does not silently change it or invent a measured
-offset. If firmware is already verified in an unfinished installation, run `kace`
+offset. The same review can accept a known custom-probe Z offset without changing
+travel limits, after validation and confirmation. A conflicting provisional zero
+offers preparation of a compatible minimum of zero after explicit physical-clearance
+confirmation. Unknown calibration remains pending; cancelling preserves accepted values.
+If firmware is already verified in an unfinished installation, run `kace`
 and choose **Review Z minimum** to correct the saved minimum while preserving the
 firmware evidence. Continue the configuration and verification steps afterward;
 this edit does not complete the installation. See [recovery details](docs/DEVELOPMENT.md).
@@ -90,7 +117,7 @@ For a fresh Pi, start with [KACE Studio](#kace-studio) or the [manual host prepa
 ### 🔒 Verified / pinned installation
 
 For a fixed candidate with installer checksum verification, use the command below.
-It keeps the existing pinned reference and may differ from the current source.
+The downloaded installer must match the SHA-256 shown in the command before it runs.
 
 <details>
 <summary>Show the pinned installer command</summary>
@@ -98,8 +125,8 @@ It keeps the existing pinned reference and may differ from the current source.
 Requires `curl` and `sha256sum`. Review the script before running it.
 
 ```bash
-KACE_COMMIT='95dede7906bbe7919b6b7551b18fefd05b99d1c8'
-KACE_INSTALL_SHA256='de7db74da6f6261bf28fa329067f9d3424bc3e5abde5db4dd91c3f66861f3500'
+KACE_COMMIT='7cd66e7985632670adb0c52fdaf5ad9f1ee16f84'
+KACE_INSTALL_SHA256='8321a6c9706e459dbcd8e6e29b7f8a847e2cac2c9ffd5401f6ffe268281da452'
 installer=$(mktemp)
 trap 'rm -f "$installer"' EXIT
 curl -fsSLo "$installer" "https://raw.githubusercontent.com/3D-uy/KACE/${KACE_COMMIT}/install.sh" &&
@@ -212,3 +239,7 @@ Source corrections: Moonraker redirects are rejected. See [development contracts
 ## Restart diagnostics
 
 New bootstrap runs configure a persistent Linux journal with a 64 MiB budget, seven-day retention and 30-second synchronization. After an interrupted boot, use `journalctl -b -1`; records not flushed before a hard lock or power loss can still be missing. This does not diagnose or fix the cause of a host freeze.
+
+Source update: on the printer host, choose Moonraker to install and verify the configuration, including a first installation without an active printer.cfg. Folder export does not activate Klipper. Optional SSH is offered only when its dependency is available; KACE never installs it at runtime.
+
+Configuration-only generation and resume now ask you to confirm the exact generated printable area and configured travel, including when the installation checkpoint is older. This review cannot edit the checkpoint or frozen recovery files; cancel and use a separate reviewed generation flow to change geometry. The physical bed size remains unknown. These source changes still require candidate qualification.

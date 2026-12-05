@@ -55,11 +55,11 @@ def has_todo_pins(parsed_data: dict) -> list:
     return todos
 
 
-def _native_feature_sections(parsed_data: dict) -> dict:
+def _native_feature_sections(parsed_data: dict, user_data: dict | None = None) -> dict:
     """Return idempotent defaults for KACE-managed Klipper features.
 
-    Existing section values are copied verbatim. Defaults are added only when
-    the corresponding option is absent, including case-insensitive matches.
+    Existing values are copied, except FORCE_MOVE enablement: only the explicit
+    reviewed user decision can enable diagnostic movement commands.
     """
     sections = {}
     for target in ("exclude_object", "force_move"):
@@ -75,8 +75,9 @@ def _native_feature_sections(parsed_data: dict) -> dict:
         sections[target] = dict(existing)
 
     force_move = sections["force_move"]
-    if not any(str(key).strip().casefold() == "enable_force_move" for key in force_move):
-        force_move["enable_force_move"] = "True"
+    from core.force_move_policy import reviewed_force_move
+    name = next((key for key in force_move if str(key).strip().casefold() == "enable_force_move"), "enable_force_move")
+    force_move[name] = str(reviewed_force_move(user_data or {}))
 
     return sections
 
@@ -116,129 +117,66 @@ def _render_display_blocks(user_ctx, pins_ctx, parsed_data) -> str:
                 del pins_ctx[strip_key]
         return ""
 
-    if display_choice and display_choice not in (None,) and not display_choice.startswith("__"):
-        # Extract the section key from the wizard choice prefix
-        # e.g. "recommended:uc1701" → "uc1701"
-        colon_idx = display_choice.find(":")
-        wizard_display_key = display_choice[colon_idx + 1:] if colon_idx != -1 else None
+    from core.translations._display_comments import display_comment
 
-        if wizard_display_key:
-            # Build a display block for the wizard-chosen section.
-            # We don't require that section to exist in parsed_data —
-            # for manual/override picks the user is explicitly requesting it.
-            hw_info   = classify_hardware_combination(wizard_display_key, board_filename, parsed_data, user_ctx.get("mcu_type", ""))
-            comp_class = hw_info.get("compatibility_class", "experimental")
-
-            # Pull existing fields from parsed_data if the section exists there,
-            # otherwise generate a minimal commented block.
-            existing_key = None
-            for k in parsed_data:
-                if k.split()[0].lower() == wizard_display_key:
-                    existing_key = k
-                    break
-
-            fields = parsed_data.get(existing_key, {}) if existing_key else {}
-
-            lines = []
-            lines.append("# " + "=" * 60)
-            lines.append(f"# DISPLAY: {wizard_display_key.upper()}")
-            lines.append(f"# Compatibility: {comp_class.upper()}")
-            lines.append(f"# Selected by user during KACE display setup wizard")
-
-            if comp_class == "unsafe":
-                lines.append("# 🔴 DANGER: THIS COMBINATION IS UNSAFE / HIGH RISK!")
-                for risk in hw_info.get("damage_risks", []):
-                    lines.append(f"#    RISK: {risk}")
-                for mod in hw_info.get("required_modifications", []):
-                    lines.append(f"#    REQUIRED MODIFICATION: {mod}")
-            elif comp_class == "compatible_with_adapter":
-                lines.append("# 🟡 WARNING: ADAPTER OR WIRING MODIFICATION REQUIRED.")
-                for mod in hw_info.get("required_modifications", []):
-                    lines.append(f"#    REQUIRED: {mod}")
-            elif comp_class == "experimental":
-                lines.append("# 🟠 EXPERIMENTAL: Community reports only — outcome uncertain.")
-
-            for note in hw_info.get("notes", []):
-                lines.append(f"# Note: {note}")
-            lines.append("# " + "=" * 60)
-
-            if comp_class in ("unsafe", "compatible_with_adapter"):
-                lines.append(f"# [{wizard_display_key}]")
-                if fields:
-                    for k, v in fields.items():
-                        if "pin" in k.lower():
-                            lines.append(f"# {k}: TODO # WAS: {v}")
-                        else:
-                            lines.append(f"# {k}: {v}")
-                else:
-                    lines.append(f"# TODO: Configure [{wizard_display_key}] section manually")
-                    lines.append(f"# Refer to Klipper docs: Config_Reference.md#[display]")
-            else:
-                lines.append(f"[{wizard_display_key}]")
-                if fields:
-                    for k, v in fields.items():
-                        lines.append(f"{k}: {v}")
-                else:
-                    lines.append(f"# TODO: Add pin configuration for [{wizard_display_key}]")
-                    lines.append(f"# Refer to Klipper docs: Config_Reference.md#[display]")
-
-            display_blocks.append("\n".join(lines))
-
+    from_wizard = bool(display_choice and not display_choice.startswith("__"))
+    if from_wizard:
+        section = display_choice.partition(":")[2]
+        if not section:
+            return ""
+        fields = next((value for key, value in parsed_data.items()
+                       if key.split()[0].lower() == section), {})
+        displays = [(section, section, fields)]
     else:
-        # Fallback / auto mode: existing detection-based logic (no wizard choice)
-        detected_displays = detect_display_sections(parsed_data)
+        displays = [
+            (section, key, fields)
+            for section in detect_display_sections(parsed_data)
+            if section not in _WIZARD_SKIP_SECTIONS
+            for key, fields in parsed_data.items()
+            if key.split()[0].lower() == section and isinstance(fields, dict)
+        ]
 
-        for section in detected_displays:
-            if section in _WIZARD_SKIP_SECTIONS:
-                continue
-            matching_keys = [k for k in parsed_data if k.split()[0].lower() == section]
-            for full_key in matching_keys:
-                fields = parsed_data[full_key]
-                if not isinstance(fields, dict):
-                    continue
+    for section, full_key, fields in displays:
+        hw_info = classify_hardware_combination(section, board_filename, parsed_data, user_ctx.get("mcu_type", ""))
+        if not from_wizard and hw_info.get("hardware_evidence") == "unknown":
+            raise GenerationError("Unknown display hardware compatibility: board identity, interface and electrical evidence are required.")
+        comp_class = hw_info.get("compatibility_class", "experimental")
+        lines = ["# " + display_comment("DISPLAY: {section}", section=full_key.upper()),
+                 "# " + display_comment("Compatibility: {status}", status=display_comment(comp_class.upper()))]
+        if from_wizard:
+            lines.append("# " + display_comment("Selected by user during KACE display setup wizard"))
 
-                hw_info = classify_hardware_combination(section, board_filename, parsed_data, user_ctx.get("mcu_type", ""))
-                if hw_info.get("hardware_evidence") == "unknown":
-                    raise GenerationError("Unknown display hardware compatibility: board identity, interface and electrical evidence are required.")
-                comp_class = hw_info.get("compatibility_class", "experimental")
+        if comp_class == "unsafe":
+            lines.append("# " + display_comment("DANGER: THIS COMBINATION IS UNSAFE / HIGH RISK!"))
+            for risk in hw_info.get("damage_risks", []):
+                lines.append("#    " + display_comment("RISK: {detail}", detail=display_comment(risk)))
+        elif comp_class == "compatible_with_adapter":
+            lines.append("# " + display_comment("WARNING: ADAPTER OR WIRING MODIFICATION REQUIRED."))
+        elif comp_class == "experimental" and from_wizard:
+            lines.append("# " + display_comment("EXPERIMENTAL: Community reports only - outcome uncertain."))
 
-                lines = []
-                lines.append("# " + "=" * 60)
-                lines.append(f"# DISPLAY: {full_key.upper()}")
-                lines.append(f"# Compatibility: {comp_class.upper()}")
+        inactive = comp_class in ("unsafe", "compatible_with_adapter")
+        if inactive:
+            label = "REQUIRED MODIFICATION: {detail}" if comp_class == "unsafe" else "REQUIRED: {detail}"
+            for mod in hw_info.get("required_modifications", []):
+                lines.append("#    " + display_comment(label, detail=display_comment(mod)))
+        for note in hw_info.get("notes", []):
+            lines.append("# " + display_comment("Note: {detail}", detail=display_comment(note)))
 
-                if comp_class == "unsafe":
-                    lines.append("# 🔴 DANGER: THIS COMBINATION IS UNSAFE / HIGH RISK!")
-                    for risk in hw_info.get("damage_risks", []):
-                        lines.append(f"#    RISK: {risk}")
-                    for mod in hw_info.get("required_modifications", []):
-                        lines.append(f"#    REQUIRED MODIFICATION: {mod}")
-                elif comp_class == "compatible_with_adapter":
-                    lines.append("# 🟡 WARNING: ADAPTER OR WIRING MODIFICATION REQUIRED.")
-                    for mod in hw_info.get("required_modifications", []):
-                        lines.append(f"#    REQUIRED: {mod}")
+        prefix = "# " if inactive else ""
+        lines.append(f"{prefix}[{full_key}]")
+        for key, value in fields.items():
+            if inactive and "pin" in key.lower():
+                lines.append(f"# {key}: TODO # " + display_comment("WAS: {value}", value=value))
+            else:
+                lines.append(f"{prefix}{key}: {value}")
+        if from_wizard and not fields:
+            hint = "TODO: Configure [{section}] section manually" if inactive else "TODO: Add pin configuration for [{section}]"
+            lines.append("# " + display_comment(hint, section=full_key))
+            lines.append("# " + display_comment("Refer to Klipper docs: Config_Reference.md#[display]"))
+        display_blocks.append("\n".join(lines))
 
-                for note in hw_info.get("notes", []):
-                    lines.append(f"# Note: {note}")
-                lines.append("# " + "=" * 60)
-
-                if comp_class in ("unsafe", "compatible_with_adapter"):
-                    lines.append(f"# [{full_key}]")
-                    for k, v in fields.items():
-                        if "pin" in k.lower():
-                            lines.append(f"# {k}: TODO # WAS: {v}")
-                        else:
-                            lines.append(f"# {k}: {v}")
-                else:
-                    lines.append(f"[{full_key}]")
-                    for k, v in fields.items():
-                        lines.append(f"{k}: {v}")
-
-                display_blocks.append("\n".join(lines))
-
-    if display_blocks:
-        return "\n\n# ==================================================\n# DISPLAY HARDWARE SECTIONS\n# ==================================================\n" + "\n\n".join(display_blocks) + "\n"
-    return ""
+    return "\n\n" + "\n\n".join(display_blocks) + "\n" if display_blocks else ""
 
 def generate_config(parsed_data, user_data, output_path=None, include_macros=False, verbose=True, *, thermal_review_only=False):
     """Generate printer.cfg from parsed config and user data using Jinja2."""
@@ -324,16 +262,24 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
         user_ctx["safe_z_home_x"] = f"{safe_home_x:g}"
         user_ctx["safe_z_home_y"] = f"{safe_home_y:g}"
     user_ctx["motion_space"] = space.to_dict()
+    if probe_configuration.generates_safe_z_home:
+        from core.homing_source import resolve_safe_z_hop
+        user_ctx["safe_z_home_z_hop"] = resolve_safe_z_hop(parsed_data, user_ctx)
 
     # Auto-generate bed_mesh config
-    from core.bed_mesh import generate_bed_mesh_config, validate_mesh_clearance, validate_mesh_interpolation
+    from core.bed_mesh import generate_bed_mesh_config, validate_mesh_clearance, validate_mesh_interpolation, validate_mesh_options
     user_ctx["bed_mesh"] = generate_bed_mesh_config(
         space, user_ctx, parsed_data, probe_configuration=probe_configuration
     )
 
     # Derive leveling coordinates
     from core.leveling import derive_leveling_points
-    user_ctx["leveling"] = derive_leveling_points(space, int(user_ctx.get("z_motors") or 1))
+    z_motors = int(user_ctx.get("z_motors") or 1)
+    user_ctx["leveling"] = (
+        derive_leveling_points(space, z_motors)
+        if probe_configuration.generates_bed_mesh and z_motors >= 2
+        else {"z_tilt_points": [], "quad_gantry_level_points": []}
+    )
     # Setup Jinja2 environment
     env = Environment(loader=FileSystemLoader(_TEMPLATES_DIR, encoding='utf-8'))
     template = env.get_template('printer.cfg.j2')
@@ -342,6 +288,8 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
     # into the caller's parsed_data through shared nested dict references.
     import copy
     pins_ctx = copy.deepcopy(parsed_data)
+    from core.motor_direction import apply_motor_directions
+    apply_motor_directions(pins_ctx, user_ctx)
     from core.homing_source import additional_z_endstops, validate_additional_z_endstops
     pins_ctx['_additional_z_endstops'] = additional_z_endstops(parsed_data)
     pins_ctx['_bltouch_flags'] = {}
@@ -392,7 +340,11 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
             raise GenerationError(f"{section}: invalid fan pin {token!r}; PWM allows only a leading !.")
 
     pins_ctx['_advanced_sections'] = get_advanced_sections(parsed_data)
-    pins_ctx['_native_features'] = _native_feature_sections(parsed_data)
+    pins_ctx['_native_features'] = _native_feature_sections(parsed_data, user_ctx)
+    from core.force_move_policy import inherited_force_move
+    if verbose and inherited_force_move(parsed_data) and "force_move_enabled" not in user_ctx:
+        from core.translations import t
+        print(t("force_move.inherited"))
     from core.thermistor import selected_custom_thermistors, validate_custom_thermistors
     pins_ctx['_custom_thermistors'] = selected_custom_thermistors(parsed_data, user_ctx)
     from core.adc_scaled import selected_adc_scaled, validate_adc_scaled
@@ -517,8 +469,21 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
     )
     rendered_sections = _read_pin_config(final_output)[0]
     validate_additional_z_endstops(parsed_data, rendered_sections, z_count=int(user_ctx.get('z_motors') or 1))
-    from core.primary_mcu import validate_primary_restart
+    from core.primary_mcu import validate_primary_restart, validate_mcu_connection_options
     validate_primary_restart(rendered_sections, expected=user_ctx['mcu_restart_method'])
+    validate_mcu_connection_options(rendered_sections)
+    from core.heater_options import validate_heater_options
+    validate_heater_options(rendered_sections)
+    from core.pwm_output import validate_pwm_outputs
+    validate_pwm_outputs(rendered_sections)
+    from core.sx1509_pwm import validate_sx1509_pwm
+    validate_sx1509_pwm(rendered_sections)
+    from core.fan_consumers import validate_fan_consumers
+    validate_fan_consumers(rendered_sections)
+    from core.fan_auxiliary import validate_fan_auxiliary
+    validate_fan_auxiliary(rendered_sections)
+    from core.controller_fan_references import validate_controller_fan_references
+    validate_controller_fan_references(rendered_sections)
     from core.heater_verification import validate_verify_heater, validate_source_verification
     validate_verify_heater(final_output)
     if not thermal_review_only:
@@ -529,7 +494,11 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
     validate_part_fan_options(rendered_sections)
     validate_heater_fan_options(final_output)
     validate_mesh_clearance(rendered_sections)
+    from core.leveling import validate_leveling_clearance, validate_leveling_adjustment_options
+    validate_leveling_clearance(rendered_sections)
+    validate_leveling_adjustment_options(rendered_sections)
     validate_mesh_interpolation(rendered_sections)
+    validate_mesh_options(rendered_sections)
     validate_static_digital_outputs(rendered_sections)
     validate_bltouch_flags(rendered_sections)
     validate_bltouch_hardware_options(rendered_sections, expected=pins_ctx['_bltouch_hardware'])
@@ -537,6 +506,8 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
     validate_motion_timing(rendered_sections)
     validate_homing_options(rendered_sections)
     validate_probe_homing_geometry(rendered_sections)
+    from core.homing_source import validate_safe_z_hop
+    validate_safe_z_hop(rendered_sections)
     validate_primary_extruder_options(rendered_sections)
     validate_bed_circuit(rendered_sections, required=True)
     from core.board_auxiliary import validate_replicape_platform
@@ -580,6 +551,13 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
     except (PinAliasError, FirmwareIdentityError, FirmwareWorkflowError) as exc:
         raise GenerationError(str(exc)) from exc
 
+    from core.config_geometry import GeometryContext, validate_effective_xy_geometry
+    geometry_context = GeometryContext.from_generated(final_output.encode("utf-8"), space)
+    try:
+        validate_effective_xy_geometry(final_output, geometry_context)
+    except ValueError as exc:
+        raise GenerationError(str(exc)) from exc
+
     if thermal_review_only:
         # No CFG, provenance, macro or directory writes. Return review facts,
         # never a deployable content/path result with source requirements omitted.
@@ -604,9 +582,11 @@ def generate_config(parsed_data, user_data, output_path=None, include_macros=Fal
 
     write_text_atomically(cfg_file, final_output)
     import json
+    from dataclasses import asdict
     write_text_atomically(cfg_file + ".provenance.json", json.dumps(
         {"schema": "kace-config-provenance/v1", "values": value_provenance,
          "resolved_values": {key: user_ctx.get(key) for key in resolved_values},
+         "geometry": asdict(geometry_context),
          "sources": configuration_sources},
         indent=2, sort_keys=True,
     ) + "\n")

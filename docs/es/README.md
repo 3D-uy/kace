@@ -6,7 +6,9 @@
 
 **Configuración guiada de impresoras, preparación de firmware y despliegue para Klipper.**
 
-[![KACE version 0.9.4-rc.3](https://img.shields.io/badge/KACE-0.9.4--rc.3-e88c30?style=flat-square)](../../VERSION)
+[![KACE version 0.10.0-rc.1](https://img.shields.io/badge/KACE-0.10.0--rc.1-e88c30?style=flat-square)](../../VERSION)
+
+**KACE 0.10.0-rc.1 está disponible para pruebas controladas en banco.** El instalador verificado de esta guía instala el runtime `7cd66e7`. La candidata publicada `ac4c6b2` pasó la CI, incluido el barrido completo de configuraciones de Klipper. El primer arranque de la Pi, la verificación de la MCU y la puesta en marcha de la impresora requieren una prueba física. Aplicar una configuración nueva reemplaza el archivo raíz activo y puede descartar calibraciones e includes anteriores. Verificá un respaldo externo antes de aplicarla. [CI de la candidata](https://github.com/3D-uy/kace/actions/runs/45678607330)
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-d29b32?style=flat-square)](#estado-del-proyecto)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](../en/INSTALLATION.md)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-2d718f?style=flat-square)](../../LICENSE)
@@ -33,7 +35,7 @@ Su asistente de terminal prepara firmware MCU cuando está admitido y te acompa�
 | 🔌 **Elegir hardware** | Selección de placa/MCU, motores, sondas, termistores y ventiladores. |
 | 📄 **Generar configuración** | `printer.cfg` y las macros correspondientes en `~/kace/`, a partir de perfiles revisados y tus respuestas. |
 | ⚙️ **Preparar firmware** | Compilación para las MCU declaradas, con el método de instalación disponible y los pasos manuales necesarios. |
-| 🔎 **Revisar cambios** | Diferencias antes de aplicar, conservando los valores de calibración admitidos y las secciones del usuario. |
+| 🔎 **Revisar cambios** | Revisión de configuración nueva y respaldos antes de publicar; la instalación fresca no fusiona calibraciones ni includes antiguos. |
 | ✅ **Aplicar y verificar** | Despliegue en el host y comprobaciones de activación e identidad de firmware requeridas. |
 
 <a id="un-vistazo-al-asistente"></a>
@@ -42,6 +44,30 @@ Su asistente de terminal prepara firmware MCU cuando está admitido y te acompa�
 ## 🧙 Configuración guiada
 
 El asistente de terminal ofrece **español, inglés y portugués**, con modos **Principiante** y **Avanzado**.
+
+El editor de perfil permite **conservar o invertir el giro de cada motor** respecto
+del `dir_pin` de su placa/socket, incluidos los Z independientes y el extrusor. La
+ruta sin perfil ofrece la misma elección. Solo cambia el `!` inicial, mantiene el
+homing y la geometría separados y requiere comprobar el sentido físico.
+
+Cada opción del editor ocupa un renglón, con ayudas breves y explicaciones completas
+al abrir el campo. El sentido se elige por motor. La ayuda breve de polaridad conserva
+el menú existente; una señal desconocida sigue provisional para comprobarla después.
+
+Las instalaciones iniciales colocan el `macros.cfg` elegido junto a `printer.cfg`,
+con su include arriba, después de Mainsail. Los comentarios de la sonda quedan
+alineados junto a sus parámetros. Calibrar Z después conserva una revisión breve
+del recorrido y la confirmación física cuando haga falta. Los fallos de activación
+muestran la causa observada; al reiniciar se permite que desaparezca el error
+anterior de Klipper dentro del plazo existente.
+
+En el código actual, los números y recomendaciones usan amarillo claro y las preguntas turquesa tienen peso normal. Los catálogos muestran resultados numerados según el espacio disponible, su cantidad visible, búsqueda opcional en todo el catálogo y Volver/Salir; la impresora requiere una elección explícita. Los menús conservan su disposición continua, las explicaciones en recuadros y el dibujo de la sonda, ajustando el texto al ancho de la terminal. Las revisiones del perfil y de la sonda explican los parámetros mostrados. Se reutiliza el homing del perfil salvo ambigüedad automática. Volver regresa a un paso interactivo. El resumen de configuración generada indica que su aplicación y la verificación de la instalación siguen pendientes. Crowsnest muestra su estado observado en columnas alineadas; su presencia no identifica quién lo instaló.
+
+La selección de placa comienza con candidatas para el MCU exacto; buscar otras placas es una acción explícita. La búsqueda de impresora pide primero un nombre y numera las coincidencias visibles desde uno. La instalación fresca revisa y valida el árbol nuevo, respalda archivos existentes fuera de includes activos y no fusiona SAVE_CONFIG, calibraciones ni includes anteriores. No elimina archivos ajenos. Las APIs legadas de reconciliación mantienen su preservación, pero no son la política predeterminada de instalación guiada.
+
+La instalación fresca desvincula las ramas de sonda anteriores del árbol generado activo. Las macros omitidas quedan en un archivo inerte, con los bytes originales en el respaldo. La validación se aplica al árbol nuevo completo; su calibración debe revisarse para esa configuración. Los resúmenes de firmware y configuración mantienen valores blancos alineados, títulos turquesa normales y separación entre grupos.
+
+Si el offset provisional cero entra en conflicto con el mínimo Z, KACE ofrece preparar un mínimo compatible de cero tras confirmar explícitamente el recorrido físico. La misma revisión permite ingresar un offset Z conocido de una sonda personalizada sin cambiar el recorrido, tras validarlo y confirmarlo. La calibración desconocida sigue pendiente; cancelar conserva los valores aceptados y no se inventa un offset.
 
 > **Elegir hardware** → **Configuración guiada** → **Comprobar geometría**<br>
 > → **Pasos de firmware** → **Generar configuración Klipper** → **Revisar** → **Aplicar** → **Verificar**
@@ -88,7 +114,7 @@ Para una Pi nueva, comienza con [KACE Studio](#kace-studio) o la [preparación m
 ### 🔒 Instalación verificada / pinned
 
 Para usar un candidato fijo y verificar el checksum del instalador, utiliza el comando siguiente.
-Conserva la referencia fijada existente y puede diferir del código actual.
+El comando verifica el SHA-256 del instalador descargado antes de ejecutarlo.
 
 <details>
 <summary>Mostrar el comando de instalación fijada</summary>
@@ -96,8 +122,8 @@ Conserva la referencia fijada existente y puede diferir del código actual.
 Requiere `curl` y `sha256sum`. Revisa el script antes de ejecutarlo.
 
 ```bash
-KACE_COMMIT='95dede7906bbe7919b6b7551b18fefd05b99d1c8'
-KACE_INSTALL_SHA256='de7db74da6f6261bf28fa329067f9d3424bc3e5abde5db4dd91c3f66861f3500'
+KACE_COMMIT='7cd66e7985632670adb0c52fdaf5ad9f1ee16f84'
+KACE_INSTALL_SHA256='8321a6c9706e459dbcd8e6e29b7f8a847e2cac2c9ffd5401f6ffe268281da452'
 installer=$(mktemp)
 trap 'rm -f "$installer"' EXIT
 curl -fsSLo "$installer" "https://raw.githubusercontent.com/3D-uy/KACE/${KACE_COMMIT}/install.sh" &&
@@ -210,3 +236,7 @@ Correcciones en fuente: se rechazan redirecciones de Moonraker. Consultá los [c
 ## Diagnóstico de reinicios
 
 Las nuevas ejecuciones de bootstrap configuran un diario persistente de Linux con un presupuesto de 64 MiB, retención de siete días y sincronización cada 30 segundos. Tras un arranque interrumpido, usa `journalctl -b -1`; los registros no sincronizados antes de un bloqueo o corte pueden perderse. Esto no diagnostica ni corrige la causa de un bloqueo del host.
+
+Actualización en fuente: en el host de la impresora, elegí Moonraker para instalar y verificar la configuración, también en una primera instalación sin printer.cfg activo. Exportar a una carpeta no activa Klipper. SSH opcional solo se ofrece si su dependencia está disponible; KACE nunca la instala durante la ejecución.
+
+La generación y reanudación de configuración independiente solicitan confirmar el área imprimible exacta del archivo generado y el recorrido configurado, incluso con checkpoints antiguos. Esta revisión no edita el checkpoint ni los archivos congelados de recuperación; para cambiar geometría, cancelar y usar otro flujo de generación revisado. El tamaño físico de la cama sigue siendo desconocido. Estos cambios en código aún requieren calificar el candidato.

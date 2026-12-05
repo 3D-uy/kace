@@ -2,9 +2,32 @@
 
 This document explains in detail how KACE deploys generated configuration files (`printer.cfg` and `macros.cfg`) to a Klipper-enabled 3D printer. It covers the underlying mechanisms, protocols, security considerations, verification processes, manual recovery policy, and a comparison to help you choose the best deployment method.
 
+Current source policy: new installation, configuration-only publication and export
+use a fresh validated tree, without merging old SAVE_CONFIG, calibration, macros
+or includes. Existing files are reviewed and backed up outside active includes;
+unrelated files are retained. Omitted macros become an inert file. Preservation
+paths described below remain legacy API behavior, not the default guided policy.
+See [development contracts](../DEVELOPMENT.md) for recovery and source qualification.
+
 ---
 
 ## 🛡️ Transaction safety and MCU identity
+
+Before configuration publication or combined firmware deployment, KACE requires
+a bounded Klipper preflight in Docker. When launched through Studio, the Docker
+CLI and daemon run on the Studio PC; Studio prepares the image and connects KACE
+to its validator. This remediation qualifies PC-side validation only; do not
+install Docker on Raspberry Pi for it. The standalone local-validator path is a
+separate, unqualified deployment boundary. Image provisioning requires network
+access to build the image; validation itself runs
+without network. If the selected validator, its image or receipt is unavailable,
+KACE reports the result as unverified and stops before publication. Reprovision
+after the Klipper pin, preflight recipe or worker changes.
+
+This preflight checks the reviewed include tree and fan references against the
+pinned Klipper image. It does not verify the destination's extensions, all
+runtime events, MCU connectivity or physical safety. Standalone Docker on
+Raspberry Pi/ARM has not yet been verified for this workflow.
 
 Firmware checkpoint deployments verify the running build fingerprint inside the
 configuration transaction, after activation and Klipper `Ready`, before emitting
@@ -15,6 +38,19 @@ back. Matching files and an already-Ready service do not prove those files were
 loaded. Explicitly deferred activation remains pending, including on retries.
 The physical installation transaction rechecks its firmware targets after the
 final restart as well.
+
+Before either configuration-only or combined deployment can finish, KACE compares
+Klipper's loaded raw configuration with the complete effective reviewed plan.
+The comparison includes missing and extra sections/options, resolved user includes,
+overrides and preserved SAVE_CONFIG values. Matching files, an accepted RESTART
+command and Ready are not enough: settings removed on disk must also be absent
+from the loaded configuration. No-change retries use the same comparison.
+
+Unavailable or malformed loaded evidence blocks completion. A transport without
+the verifier cannot start a deployment that promises live completion; an explicitly
+deferred offline export remains pending. A failed active-configuration check is
+reported as a verification error and follows the recovery rules below, retaining
+current edits and durable evidence rather than reporting DONE or COMPLETE.
 
 The normal configuration review lists existing settings that will be replaced or
 removed, including their file, section, option and previous/planned values. This
@@ -144,6 +180,12 @@ journalctl logs. A Moonraker connection failure may offer the SFTP transport;
 this changes file transfer, not the activation authority.
 
 ### Moonraker API keys and the effective URL
+
+The API key prompt uses hidden input and preserves the entered value exactly.
+Leave it empty for anonymous access. Cancellation or EOF stops before network
+operations. If the terminal cannot disable echo, KACE cancels with a localized
+message instead of reading the secret visibly; retry in an interactive terminal.
+SSH passwords use the same protected input helper.
 
 The interactive Moonraker deployment entry point (`deploy_moonraker`) **rejects**
 a non-empty API key when the effective endpoint URL does not use `https`.

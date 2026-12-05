@@ -190,6 +190,17 @@ _WIZARD_USER_DATA_NO_PARSED = {
 
 # ── Context manager helpers ───────────────────────────────────────────────────
 
+def _reviewed_xy(data):
+    """Represent the operator's confirmed printable rectangle in recovery fixtures."""
+    from core.motion_model import confirm_printable_xy
+    for axis in ('x', 'y'):
+        limit = data[f'{axis}_size']
+        data.update({f'{axis}_position_min': 0, f'{axis}_position_max': limit,
+                     f'printable_{axis}_min': 0, f'printable_{axis}_max': limit})
+    confirm_printable_xy(data)
+    return data
+
+
 def _write_mock_generated_config(parsed_data, user_data, **kwargs):
     """Model the generator's file boundary without reading the developer's home."""
     target = Path(os.path.expanduser('~/kace/printer.cfg'))
@@ -198,6 +209,18 @@ def _write_mock_generated_config(parsed_data, user_data, **kwargs):
     # This module's SKR 1.4/LPC fixture uses command restart, including resumes.
     content = f'[mcu]\nserial: {serial}\nrestart_method: command\n\n' + _RAW_BOARD_CFG
     target.write_text(content, encoding='utf-8')
+    if '_printable_xy_confirmation' in user_data:
+        import hashlib
+        import json
+        geometry = {key: float(user_data[key]) for key in
+                    ('printable_x_min', 'printable_x_max', 'printable_y_min', 'printable_y_max')}
+        geometry['source_sha256'] = hashlib.sha256(target.read_bytes()).hexdigest()
+        Path(str(target) + '.provenance.json').write_text(json.dumps({
+            'schema': 'kace-config-provenance/v1', 'geometry': geometry}), encoding='utf-8')
+    if kwargs.get("include_macros") or user_data.get("macros_generated"):
+        target.with_name("macros.cfg").write_text(
+            "[gcode_macro KACE_TEST]\ngcode: M117 fixture\n", encoding="utf-8",
+        )
     return {'content': content}
 
 
@@ -251,8 +274,16 @@ class _HeadlessMixin:
             return_value=MagicMock(),
         )
         self._pt_patch.start()
+        # These checkpoints describe synthetic MCUs. Never let an attached
+        # printer reject the fixture and silently divert a resume into a new
+        # wizard. Tests of observed hardware override this patch explicitly.
+        self._hardware_patch = patch(
+            'firmware.detector.discover_mcu_hardware', return_value={},
+        )
+        self._hardware_patch.start()
 
     def tearDown(self):
+        self._hardware_patch.stop()
         self._pt_patch.stop()
         self._home_patch.stop()
         os.environ.pop("KACE_AUTO", None)
@@ -596,6 +627,28 @@ class TestMainCLIDataPropagation(_HeadlessMixin, unittest.TestCase):
         self.assertFalse(captured_kwargs["include_macros"],
                          "include_macros must be False when user declined macros generation")
 
+    def test_recorded_wizard_macros_choice_is_reused_without_late_prompt(self):
+        from copy import deepcopy
+        import kace
+
+        for selected in (False, True):
+            with self.subTest(selected=selected):
+                user = deepcopy(_WIZARD_USER_DATA_WITH_PARSED)
+                user["macros_generated"] = selected
+                with patch("kace._resume_firmware_workflow", return_value=(None, "new")), \
+                        patch("kace.run_wizard", return_value=user), \
+                        patch("kace.print_kace_banner"), \
+                        patch("kace.check_display_compatibility", return_value=[]), \
+                        patch("kace.generate_config", side_effect=_write_mock_generated_config) as generate, \
+                        patch("core.wizard.steps.thermal.review_thermal_policy"), \
+                        patch("kace.print_summary"), patch("kace.time.sleep"), \
+                        patch("builtins.print"), patch("kace.numbered_select", return_value="none"), \
+                        patch("kace.yes_no", side_effect=AssertionError("Wizard already answered macros")):
+                    with self.assertRaises(SystemExit) as result:
+                        kace.main()
+                self.assertEqual(result.exception.code, 0)
+                self.assertIs(generate.call_args.kwargs["include_macros"], selected)
+
 
 # ── Deployment path selection tests ──────────────────────────────────────────
 
@@ -677,6 +730,57 @@ class TestMainCLIDeploymentSelection(_HeadlessMixin, unittest.TestCase):
 
 
 class TestPreparedFirmwareView(_HeadlessMixin, unittest.TestCase):
+    def test_cancelled_api_key_restores_ready_checkpoint_and_emits_cancelled(self):
+        import getpass
+        from contextlib import ExitStack
+        from core.firmware_workflow import load_checkpoint
+        import kace
+
+        for interruption in (KeyboardInterrupt, EOFError, getpass.fallback_getpass):
+            with self.subTest(interruption=interruption.__name__):
+                original = self._saved_checkpoint("READY_TO_DEPLOY")
+                _write_mock_generated_config({}, original["wizard_data"])
+                revisions = []
+                persist = kace._persist_workflow
+
+                def record(checkpoint, *args, **kwargs):
+                    result = persist(checkpoint, *args, **kwargs)
+                    revisions.append(load_checkpoint()["state"])
+                    return result
+
+                with ExitStack() as stack:
+                    stack.enter_context(patch.dict(os.environ, {"KACE_MACHINE_OUTPUT": "1"}))
+                    for name in ("print_kace_banner", "print_summary", "time.sleep"):
+                        stack.enter_context(patch("kace." + name))
+                    stack.enter_context(patch("kace.check_display_compatibility", return_value=[]))
+                    stack.enter_context(patch("kace.numbered_select", return_value="moonraker"))
+                    stack.enter_context(patch("kace._persist_workflow", side_effect=record))
+                    stack.enter_context(patch("core.menu._MOCK_PROMPTS_ACTIVE", False))
+                    stack.enter_context(patch("core.menu._is_auto", return_value=False))
+                    stack.enter_context(patch("core.menu.simple_input", side_effect=["https://pi.local", "7125"]))
+                    stack.enter_context(patch("core.config_transaction.local_moonraker_available", return_value=False))
+                    stack.enter_context(patch("core.menu.getpass.getpass", side_effect=interruption))
+                    visible = stack.enter_context(patch("getpass._raw_input"))
+                    network = stack.enter_context(patch("core.moonraker.check_moonraker"))
+                    deploy = stack.enter_context(patch("core.deployer._run_config_transaction"))
+                    wizard = stack.enter_context(patch("kace.run_wizard"))
+                    output = stack.enter_context(patch("sys.stdout", new_callable=io.StringIO))
+                    with self.assertRaises(SystemExit) as exited:
+                        kace.main()
+                self.assertEqual(exited.exception.code, 2)
+                self.assertEqual(revisions, ["DEPLOYING", "READY_TO_DEPLOY"])
+                saved = load_checkpoint()
+                self.assertEqual(saved["state"], "READY_TO_DEPLOY")
+                self.assertEqual(saved["hardware"], original["hardware"])
+                self.assertEqual(saved["artifact"], original["artifact"])
+                self.assertIn('"outcome":"CANCELLED"', output.getvalue())
+                self.assertNotIn('"outcome":"SUCCESS"', output.getvalue())
+                self.assertNotIn("COMPLETE", revisions)
+                visible.assert_not_called()
+                network.assert_not_called()
+                deploy.assert_not_called()
+                wizard.assert_not_called()
+
     def _saved_checkpoint(self, state):
         import hashlib
         from core.firmware_workflow import (
@@ -684,7 +788,7 @@ class TestPreparedFirmwareView(_HeadlessMixin, unittest.TestCase):
             transition_checkpoint, write_checkpoint,
         )
 
-        data = {**_WIZARD_USER_DATA_WITH_PARSED, "mcu_type": "lpc1769", "mcu_hint": "usb"}
+        data = _reviewed_xy({**_WIZARD_USER_DATA_WITH_PARSED, "mcu_type": "lpc1769", "mcu_hint": "usb"})
         path = os.path.join(self._workflow_tmp.name, "firmware.bin")
         payload = b"prepared firmware for viewing"
         with open(path, "wb") as output:
@@ -1193,12 +1297,12 @@ class TestMainCLIFirmwareTransactionResult(_HeadlessMixin, unittest.TestCase):
         with patch.object(sys, "argv", ["test_main_integration"]):
             import kace
         serial = "/dev/serial/by-id/usb-Klipper_lpc1769_RESUMED-if00"
-        user_data = {
+        user_data = _reviewed_xy({
             **_WIZARD_USER_DATA_WITH_PARSED,
             "mcu_type": "lpc1769",
             "mcu_hint": "usb",
             "mcu_path": serial,
-        }
+        })
         firmware_path = os.path.join(self._workflow_tmp.name, "firmware.bin")
         with open(firmware_path, "wb") as output:
             output.write(b"resume firmware")
@@ -1246,7 +1350,7 @@ class TestMainCLIFirmwareTransactionResult(_HeadlessMixin, unittest.TestCase):
         self.assertEqual(ctx.exception.code, 0)
         wizard.assert_not_called()
 
-    def test_interrupted_deploy_checkpoint_resumes_without_repeating_wizard(self):
+    def test_interrupted_legacy_deploy_without_original_plan_requires_explicit_recovery(self):
         import hashlib
         from core.firmware_workflow import (
             FirmwareWorkflowState,
@@ -1296,6 +1400,8 @@ class TestMainCLIFirmwareTransactionResult(_HeadlessMixin, unittest.TestCase):
         checkpoint = transition_checkpoint(checkpoint, FirmwareWorkflowState.DEPLOYING)
         write_checkpoint(checkpoint, os.environ["KACE_FIRMWARE_WORKFLOW_PATH"])
         _write_mock_generated_config(user_data['board_parsed'], user_data)
+        checkpoint_path = Path(os.environ["KACE_FIRMWARE_WORKFLOW_PATH"])
+        previous = checkpoint_path.read_bytes()
 
         with patch("kace.print_kace_banner"), \
              patch("kace.run_wizard") as wizard, \
@@ -1308,7 +1414,8 @@ class TestMainCLIFirmwareTransactionResult(_HeadlessMixin, unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 kace.main()
 
-        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(ctx.exception.code, 10)
+        self.assertEqual(checkpoint_path.read_bytes(), previous)
         wizard.assert_not_called()
         generate.assert_not_called()
 

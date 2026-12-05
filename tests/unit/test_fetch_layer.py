@@ -310,10 +310,10 @@ class TestFetchRawConfig(unittest.TestCase):
         legacy = os.path.join(legacy_dir, 'generic-board.cfg')
         with open(legacy, 'w', encoding='utf-8') as f:
             f.write('unreviewed master content')
-        mock_urlopen.return_value = _fake_response(b'pinned content')
+        mock_urlopen.return_value = _fake_response(b'[printer]\n# pinned content')
 
         from core.scraper import fetch_raw_config
-        self.assertEqual(fetch_raw_config('generic-board.cfg'), 'pinned content')
+        self.assertEqual(fetch_raw_config('generic-board.cfg'), '[printer]\n# pinned content')
         self.assertEqual(
             mock_urlopen.call_args.args[0].full_url,
             f'https://raw.githubusercontent.com/Klipper3d/klipper/{KLIPPER_REF}/config/generic-board.cfg',
@@ -423,6 +423,29 @@ class TestFetchRawConfig(unittest.TestCase):
         result = fetch_raw_config('generic-bigtreetech-skr-v1.4.cfg')
 
         self.assertEqual(result, '')
+
+    @patch('urllib.request.urlopen')
+    def test_recent_truncated_cache_is_replaced_from_pinned_source(self, mock_urlopen):
+        from core.scraper import fetch_raw_config
+        name = 'generic-board.cfg'
+        path = self._write_cache(name, '')
+        mock_urlopen.return_value = _fake_response(b'[printer]\nkinematics: cartesian\n')
+        result = fetch_raw_config(name)
+        mock_urlopen.assert_called_once()
+        with open(path, encoding='utf-8') as stream:
+            self.assertEqual(stream.read(), result)
+        self.assertIn('[printer]', result)
+
+    @patch('urllib.request.urlopen')
+    def test_interrupted_refresh_preserves_previous_valid_cache(self, mock_urlopen):
+        from core.scraper import fetch_raw_config
+        name = 'generic-board.cfg'
+        previous = '[printer]\nkinematics: cartesian\n'
+        path = self._write_cache(name, previous, age_seconds=CACHE_EXPIRY_SECONDS + 1)
+        mock_urlopen.return_value.__enter__.return_value.read.side_effect = OSError('transfer interrupted')
+        self.assertEqual(fetch_raw_config(name), previous)
+        with open(path, encoding='utf-8') as stream:
+            self.assertEqual(stream.read(), previous)
 
     # ── 7. Cache directory auto-created on first use ─────────────────────────
 

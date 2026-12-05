@@ -24,6 +24,7 @@ from core.mcu_monitor import (
     assess_mcu_identity,
 )
 from core.workspace import exclusive_file_lock
+from core.durable_storage import ensure_durable_directory, fsync_directory
 from core.profile_values import HARDWARE_SOURCE_POLICY
 
 
@@ -191,6 +192,12 @@ def checkpoint_revision(path: Optional[str] = None) -> tuple[str, Optional[str]]
     return destination, digest
 
 
+def require_current_revision(checkpoint):
+    expected = checkpoint.get(_STORAGE_REVISION)
+    if not expected or checkpoint_revision(expected[0]) != tuple(expected):
+        raise CheckpointConflict("Installation checkpoint changed; reload it before continuing.")
+
+
 def discard_checkpoint(checkpoint):
     """Archive only the revision explicitly discarded by the operator."""
     expected = checkpoint.get(_STORAGE_REVISION)
@@ -200,7 +207,29 @@ def discard_checkpoint(checkpoint):
     with exclusive_file_lock(destination + ".lock", timeout_seconds=30):
         if checkpoint_revision(destination) != tuple(expected):
             raise CheckpointConflict("checkpoint changed before discard; reload it")
-        os.replace(destination, destination + ".discarded-" + uuid.uuid4().hex)
+        archived = destination + ".discarded-" + uuid.uuid4().hex
+        os.replace(destination, archived)
+        try:
+            fsync_directory(os.path.dirname(destination))
+        except OSError as exc:
+            raise OSError(
+                f"Archived checkpoint at {archived}, but durability is not confirmed; "
+                f"verify the archive before continuing: {exc}"
+            ) from exc
+    # Observation only: the old installation is archived, not completed or
+    # replaced by a hardware checkpoint before the questionnaire is answered.
+    if os.environ.get("KACE_MACHINE_OUTPUT") == "1":
+        try:
+            from core.moonraker_deployer import JsonEventSink
+            JsonEventSink()({
+                "schema": 2, "workflow_kind": "firmware_deployment",
+                "workflow_id": checkpoint["workflow_id"],
+                "sequence": checkpoint["sequence"] + 1,
+                "state": "DISCARDED",
+                "data": {"language": checkpoint.get("wizard_data", {}).get("language", "English")},
+            })
+        except (OSError, ValueError):
+            pass  # Terminal loss cannot undo the operator's committed archive.
 
 
 def _jsonable(value: Any) -> Any:
@@ -453,6 +482,10 @@ def create_checkpoint(
     return _with_integrity(checkpoint)
 
 
+def can_transition(current, target):
+    return target == current or target in _TRANSITIONS[current]
+
+
 def transition_checkpoint(
     checkpoint: Mapping[str, Any],
     state: FirmwareWorkflowState,
@@ -462,17 +495,22 @@ def transition_checkpoint(
     verified_serial_path: Optional[str] = None,
     flash_evidence_recorded_at: Optional[int] = None,
     last_error: str = "",
+    installation_publication: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     validate_checkpoint(checkpoint, verify_artifact=False)
     current = FirmwareWorkflowState(checkpoint["state"])
     target = FirmwareWorkflowState(state)
-    if target is not current and target not in _TRANSITIONS[current]:
+    if not can_transition(current, target):
         raise FirmwareWorkflowError(f"illegal firmware workflow transition {current.value} -> {target.value}")
     updated = dict(checkpoint)
     updated["state"] = target.value
     updated["sequence"] = int(checkpoint["sequence"]) + 1
     updated["updated_at"] = int(time.time())
     updated["last_error"] = str(last_error or "")
+    if installation_publication is not None:
+        if current is not FirmwareWorkflowState.DEPLOYING or target is not current or "installation_publication" in updated:
+            raise FirmwareWorkflowError("Installation publication evidence must be committed once during deployment.")
+        updated["installation_publication"] = _jsonable(installation_publication)
     if user_data is not None:
         updated["wizard_data"] = persistable_wizard_data(user_data)
     if artifact is not None:
@@ -505,7 +543,7 @@ def write_checkpoint(
     validated = validate_checkpoint(checkpoint, verify_artifact=False)
     destination = checkpoint_path(path)
     directory = os.path.dirname(destination)
-    os.makedirs(directory, exist_ok=True)
+    ensure_durable_directory(directory)
     expected = expected_revision or validated.get(_STORAGE_REVISION) or (destination, None)
     # Runtime CAS evidence travels with transitions, but never enters the v1
     # checkpoint format or its integrity hash.
@@ -522,6 +560,13 @@ def write_checkpoint(
                 target.flush()
                 os.fsync(target.fileno())
             os.replace(temporary, destination)
+            try:
+                fsync_directory(directory)
+            except OSError as exc:
+                raise OSError(
+                    f"Published {destination}, but durability is not confirmed; "
+                    f"reload and verify the checkpoint before retrying: {exc}"
+                ) from exc
         finally:
             if os.path.exists(temporary):
                 os.remove(temporary)
@@ -546,6 +591,7 @@ def write_checkpoint(
                 "staged_path": artifact.get("path", ""),
                 "final_filename": artifact.get("final_filename", ""),
                 "download_available": state in {"ARTIFACT_READY", "AWAITING_FLASH", "VERIFYING_MCU"},
+                "configuration_download_available": state in {"CONFIG_GENERATED", "READY_TO_DEPLOY", "DEPLOYING", "COMPLETE"},
             },
         })
     except (OSError, ValueError):
@@ -600,6 +646,13 @@ def validate_checkpoint(
     wizard_data = value.get("wizard_data")
     if not isinstance(hardware, dict) or not isinstance(wizard_data, dict):
         raise CheckpointCorrupt("firmware workflow checkpoint payload is incomplete")
+    if state in {FirmwareWorkflowState.MCU_VERIFIED, FirmwareWorkflowState.CONFIG_GENERATED,
+                 *_DEPLOYABLE_STATES}:
+        verified_serial = hardware.get("verified_serial_path")
+        recorded_at = hardware.get("flash_evidence_recorded_at")
+        if (not isinstance(verified_serial, str) or not verified_serial.strip()
+                or type(recorded_at) is not int or recorded_at <= 0):
+            raise CheckpointCorrupt("firmware workflow checkpoint has incomplete saved MCU verification evidence")
     board = str(hardware.get("board") or "").strip()
     expected_mcu = str(hardware.get("mcu") or "").strip().lower()
     if not board or not expected_mcu or wizard_data.get("board") != board:

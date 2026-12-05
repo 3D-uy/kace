@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
 
 from core.configuration_review import ConfigurationReview, build_configuration_review, validate_configuration_plan
+from core.exceptions import WizardExit
 
 from core.managed_config import (
     HARDWARE_REMOTE,
@@ -24,7 +25,9 @@ from core.managed_config import (
     MACROS_REMOTE,
     MOONRAKER_REMOTE,
     ROOT_REMOTE,
+    ROOT_MACROS_REMOTE,
     ManagedConfigPlan,
+    build_fresh_config_plan,
     build_managed_config_plan,
     config_includes,
 )
@@ -63,7 +66,12 @@ class FirmwareVerificationError(RuntimeError):
     """The activated MCU does not prove the expected firmware identity."""
 
 
-def read_config_state(transport, generated_hardware: bytes = b"", generated_macros: Optional[bytes] = None) -> dict[str, Optional[bytes]]:
+class ActiveConfigurationVerificationError(ConfigConflictError):
+    """The loaded configuration could not be matched to the reviewed plan."""
+
+
+def read_config_state(transport, generated_hardware: bytes = b"", generated_macros: Optional[bytes] = None,
+                      *, fresh_install: bool = False) -> dict[str, Optional[bytes]]:
     """Copy a complete byte-level baseline, distinguishing absence from failure."""
     names = ConfigDeploymentTransaction.CANDIDATES
     remote = transport.read_files(names)
@@ -73,7 +81,16 @@ def read_config_state(transport, generated_hardware: bytes = b"", generated_macr
         if content is not None and not isinstance(content, bytes):
             raise TypeError(f"configuration read did not return bytes for {name}")
         state[name] = content
-    pending = [(ROOT_REMOTE, generated_hardware), (MACROS_REMOTE, generated_macros), (ROOT_REMOTE, state[ROOT_REMOTE])]
+    pending = [(ROOT_REMOTE, generated_hardware)]
+    if not fresh_install:
+        pending.append((ROOT_REMOTE, state[ROOT_REMOTE]))
+    if generated_macros is not None:
+        # Follow relative macro includes from the destination the pure planner
+        # actually selected (root-v1 or preserved-user layout), not a fixed path.
+        planner = build_fresh_config_plan if fresh_install else build_managed_config_plan
+        proposal = planner(generated_hardware, generated_macros, state)
+        pending.extend((item.remote_name, item.content) for item in proposal.artifacts
+                       if item.remote_name in {MACROS_REMOTE, ROOT_MACROS_REMOTE})
     visited = set()
     total = 0
     while pending:
@@ -99,6 +116,8 @@ def read_config_state(transport, generated_hardware: bytes = b"", generated_macr
 
 def require_conditional_writes(transport, plan, *, persist_root=None):
     """Reject a whole unsafe plan before any live write or firmware action."""
+    if isinstance(transport, LocalConfigTransport) and any(item.previous is None for item in plan.changed_artifacts):
+        transport.check_exclusive_create()
     unsupported = [item for item in plan.changed_artifacts
                    if not transport.supports_conditional_write(item.previous)]
     if unsupported:
@@ -168,8 +187,9 @@ class ConfigDeploymentTransaction:
     ``validate_activation_target``, ``supports_conditional_write``,
     ``upload_if_unchanged``,
     ``restart``, ``restart_moonraker``, ``moonraker_online`` and
-    ``klipper_state``. Read failures must raise; ``None`` is reserved for a
-    positively confirmed absent file.
+    ``klipper_state``. Finalization also requires ``verify_active_configuration``
+    to raise on missing or mismatched loaded evidence. Read failures must raise;
+    ``None`` is reserved for a positively confirmed absent file.
     """
 
     CANDIDATES = (
@@ -192,6 +212,8 @@ class ConfigDeploymentTransaction:
         review: Optional[Callable[[ConfigurationReview], bool]] = None,
         activation_selector: Optional[Callable[[], str]] = None,
         snapshot_root: Optional[str] = None,
+        publication_guard=None,
+        allow_existing_activation: bool = False,
         board: str = "",
         kace_version: str = "unknown",
         timeout: float = 90.0,
@@ -201,6 +223,10 @@ class ConfigDeploymentTransaction:
         verify_firmware: Optional[Callable[[], None]] = None,
         firmware_reservation_reader: Optional[Callable[[str], dict]] = None,
         selected_board: Optional[dict] = None,
+        resolve_preserved_homing: Optional[Callable] = None,
+        geometry_context=None,
+        fresh_install: bool = False,
+        installation_checkpoint=None,
     ):
         if activation not in {"firmware", "service", "none"}:
             raise ValueError(f"Unsupported activation mode: {activation}")
@@ -213,6 +239,8 @@ class ConfigDeploymentTransaction:
         self.review = review
         self.activation_selector = activation_selector
         self.snapshot_root = snapshot_root
+        self.publication_guard = publication_guard
+        self.allow_existing_activation = allow_existing_activation
         self.board = board
         self.kace_version = kace_version
         self.timeout = timeout
@@ -228,6 +256,74 @@ class ConfigDeploymentTransaction:
         self.firmware_reservation_reader = firmware_reservation_reader
         import copy
         self.selected_board = copy.deepcopy(selected_board)
+        self.resolve_preserved_homing = resolve_preserved_homing
+        self.geometry_context = geometry_context
+        self.fresh_install = fresh_install
+        self.installation_checkpoint = installation_checkpoint
+
+    def _installation_plan(self, remote, validated_digest, *, commit=False):
+        """Bind an installation retry to its first approved bytes and destination."""
+        checkpoint = self.installation_checkpoint
+        if checkpoint is None:
+            return
+        from dataclasses import asdict
+        def digest(data):
+            return self._sha256(data) if data is not None else None
+
+        saved = checkpoint.get("installation_publication")
+        before = {name: digest(data) for name, data in remote.items()}
+        target = dict(before)
+        target.update({item.remote_name: digest(item.content) for item in self.plan.artifacts})
+        transport = self.transport
+        identity = {
+            "destination": [type(transport).__name__, *transport.destination_key,
+                            getattr(transport, "config_dir", None)],
+            "tree": validated_digest, "hardware": digest(self.generated_hardware),
+            "macros": digest(self.generated_macros),
+            "geometry": asdict(self.geometry_context) if self.geometry_context is not None else None,
+            "target": target,
+        }
+        if isinstance(transport, MoonrakerConfigTransport):
+            identity["activation_endpoint"] = list(transport.activation_destination_key)
+        if saved is None:
+            if commit:
+                from core.firmware_workflow import FirmwareWorkflowState, transition_checkpoint, write_checkpoint
+                record = dict(identity, before=before, transaction=self.transaction_id,
+                              snapshot=self.snapshot.storage_path if self.snapshot else None)
+                updated = transition_checkpoint(checkpoint, FirmwareWorkflowState.DEPLOYING,
+                                                installation_publication=record)
+                write_checkpoint(updated)
+                checkpoint.update(updated)
+            return
+        if not isinstance(saved, dict) or any(saved.get(key) != value for key, value in identity.items()):
+            raise ConfigConflictError("Destination or artifacts differ from the approved installation. "
+                                      "Inspect the original snapshot or explicitly start a new installation.")
+        baseline = saved.get("before")
+        if not isinstance(baseline, dict) or set(baseline) != set(before) or any(
+                value not in (baseline[name], target[name]) for name, value in before.items()):
+            raise ConfigConflictError("Destination changed outside the interrupted installation; inspect the original snapshot.")
+        changed = [name for name in baseline if baseline[name] != target[name]]
+        if changed:
+            from pathlib import Path
+            import json
+            backup = Path(saved["snapshot"])
+            metadata = json.loads((backup / "snapshot.json").read_text(encoding="utf-8"))
+            if metadata.get("deployment_id") != saved.get("transaction"):
+                raise ConfigConflictError("Original installation snapshot identity differs.")
+            for name in changed:
+                if baseline[name] is None:
+                    if name not in metadata["missing_files"]:
+                        raise ConfigConflictError("Original installation snapshot is incomplete.")
+                elif digest((backup / name.replace("/", "__")).read_bytes()) != baseline[name]:
+                    raise ConfigConflictError("Original installation snapshot bytes differ.")
+
+    def _require_installation_revision(self):
+        if self.installation_checkpoint is not None:
+            from core.firmware_workflow import CheckpointConflict, require_current_revision
+            try:
+                require_current_revision(self.installation_checkpoint)
+            except (OSError, CheckpointConflict) as exc:
+                raise ConfigConflictError(f"Installation publication stopped: {exc}") from exc
 
     def _emit(self, state: str, detail: str) -> None:
         if self.state_sink is None:
@@ -256,6 +352,7 @@ class ConfigDeploymentTransaction:
         ready_samples = 0
         while time.monotonic() < deadline:
             if not self.transport.moonraker_online():
+                last = "disconnected"
                 ready_samples = 0
                 time.sleep(self.poll_interval)
                 continue
@@ -267,10 +364,23 @@ class ConfigDeploymentTransaction:
                 time.sleep(self.poll_interval)
                 continue
             ready_samples = 0
-            if last in {"shutdown", "error"}:
-                return False, last
+            # RESTART is acknowledged before Klipper necessarily leaves its old
+            # error state (for example, missing printer.cfg on a first install).
+            # Give every non-ready state the same bounded activation window.
             time.sleep(self.poll_interval)
         return False, last
+
+    def _readiness_failure(self, state: str) -> RuntimeError:
+        message = f"Klipper did not become Ready (state={state})"
+        diagnostic = getattr(self.transport, "klipper_failure_detail", None)
+        if callable(diagnostic):
+            try:
+                detail = diagnostic()
+                if detail:
+                    message += f": {detail}"
+            except Exception:
+                pass  # Keep the observed timeout even if diagnostics fail.
+        return RuntimeError(message)
 
     def _wait_moonraker(self) -> bool:
         deadline = time.monotonic() + self.timeout
@@ -307,6 +417,14 @@ class ConfigDeploymentTransaction:
                    if name not in planned and current[name] != expected]
         if changed:
             raise ConfigConflictError("concurrent configuration modification detected: " + ", ".join(changed))
+
+    def _verify_active_configuration(self) -> None:
+        try:
+            self.transport.verify_active_configuration(self.plan)
+        except Exception as exc:
+            raise ActiveConfigurationVerificationError(
+                f"active configuration verification failed: {exc}"
+            ) from exc
 
     def _rollback(self) -> tuple[Optional[bool], str]:
         if not self._written_names:
@@ -346,10 +464,12 @@ class ConfigDeploymentTransaction:
             verify_restoration()
             if self.activation == "none":
                 return True, "rollback restored byte-identical inactive files"
+            self._require_installation_revision()
             if MOONRAKER_REMOTE in self.snapshot.config_files or MOONRAKER_REMOTE in self.snapshot.missing_files:
                 self.transport.restart_moonraker()
                 if not self._wait_moonraker():
                     return False, "Moonraker did not recover after rollback"
+                self._require_installation_revision()
             self.transport.restart(self.activation)
             ready, state = self._wait_ready()
             if not ready:
@@ -394,7 +514,7 @@ class ConfigDeploymentTransaction:
             try:
                 with (self.transport.destination_lock() if hasattr(self.transport, "destination_lock") else nullcontext()):
                     return self._run_locked()
-            except KeyboardInterrupt:
+            except (WizardExit, EOFError, KeyboardInterrupt):
                 rollback_ok, rollback_detail = None, "no configuration files were written"
                 if self._written_names:
                     try:
@@ -422,10 +542,16 @@ class ConfigDeploymentTransaction:
 
     def _preserve_proposal(self):
         if self.plan is not None:
-            create_snapshot(
-                {item.remote_name: item.content for item in self.plan.artifacts},
-                deployment_id=self.transaction_id + "-proposed", persist_root=self.snapshot_root,
-            )
+            try:
+                create_snapshot(
+                    {item.remote_name: item.content for item in self.plan.artifacts},
+                    deployment_id=self.transaction_id + "-proposed", persist_root=self.snapshot_root,
+                )
+            except Exception as exc:
+                # This is secondary diagnostic evidence, never authority to
+                # replace the original failure or skip partial-write recovery.
+                return f"; proposal snapshot could not be saved: {exc}"
+        return ""
 
     def _run_locked(self) -> ConfigTransactionResult:
         self._emit("BACKUP", "validating configuration and preparing snapshot")
@@ -435,21 +561,57 @@ class ConfigDeploymentTransaction:
             from core.board_auxiliary import validate_board_electrical_artifact
             validate_board_electrical_artifact(self.selected_board, self.generated_hardware)
             self.transport.validate_activation_target()
-            remote = read_config_state(self.transport, self.generated_hardware, self.generated_macros)
-            self.plan = build_managed_config_plan(
-                self.generated_hardware, self.generated_macros, remote
+            remote = read_config_state(self.transport, self.generated_hardware, self.generated_macros,
+                                       fresh_install=self.fresh_install)
+            from core.managed_config import preserved_homing_conflicts
+            replacements = frozenset()
+            conflicts = () if self.fresh_install else preserved_homing_conflicts(self.generated_hardware, remote)
+            if conflicts and self.resolve_preserved_homing is not None:
+                replacements = self.resolve_preserved_homing(conflicts)
+                if replacements is None:
+                    return ConfigTransactionResult(
+                        ConfigTransactionState.CANCELLED, "homing/calibration review cancelled; no files written", self.transaction_id,
+                    )
+            planner = build_fresh_config_plan if self.fresh_install else build_managed_config_plan
+            self.plan = planner(
+                self.generated_hardware, self.generated_macros, remote,
+                geometry_context=self.geometry_context,
+                **({"replace_preserved": frozenset(replacements)} if replacements else {}),
             )
             self._expected_config_state = {
                 **remote, **{item.remote_name: item.content for item in self.plan.artifacts},
             }
             validate_generated_display_artifacts(
                 self.generated_hardware, self.generated_macros, included_files=self._expected_config_state,
+                macros_remote=ROOT_MACROS_REMOTE if self.fresh_install else None,
             )
             diff = self.plan.dry_run_diff()
             configuration_review = build_configuration_review(
                 self.plan, firmware_reservation_reader=self.firmware_reservation_reader,
                 selected_board=self.selected_board,
+                snapshot_path=os.path.join(self.snapshot_root or "~/kace/snapshots", self.transaction_id),
             )
+            from core.klipper_preflight import plan_digest, validate_plan
+            preflight = validate_plan(self.plan)
+            if preflight.status != "valid":
+                return ConfigTransactionResult(
+                    ConfigTransactionState.PRECONDITION_FAILED,
+                    f"Klipper preflight {preflight.status}: {preflight.detail}",
+                    self.transaction_id,
+                )
+            validated_digest = preflight.tree_digest
+            self._installation_plan(remote, validated_digest)
+            def check_preflight_plan():
+                self._require_installation_revision()
+                if self.publication_guard is not None:
+                    self.publication_guard()
+                try:
+                    current_digest = plan_digest(self.plan)
+                except Exception as exc:
+                    raise ConfigConflictError(f"Klipper preflight plan could not be revalidated: {exc}") from exc
+                if not validated_digest or current_digest != validated_digest:
+                    raise ConfigConflictError("configuration plan changed after Klipper preflight")
+            check_preflight_plan()
             require_conditional_writes(self.transport, self.plan, persist_root=self.snapshot_root)
             if self.review is None:
                 self.output(diff or "No configuration changes are required.")
@@ -459,6 +621,8 @@ class ConfigDeploymentTransaction:
                     self.output(f"ERROR: {error.message}")
             else:
                 accepted = self.review(configuration_review)
+        except (WizardExit, EOFError):
+            raise
         except Exception as exc:
             return ConfigTransactionResult(
                 ConfigTransactionState.PRECONDITION_FAILED,
@@ -481,6 +645,7 @@ class ConfigDeploymentTransaction:
                     "deployment cancelled after dry-run diff",
                     self.transaction_id,
                 )
+            check_preflight_plan()
             # Only a verified no-op retry can skip the restart decision. Files
             # may already match while their activation is still pending.
             if self.activation_selector is not None and (
@@ -490,6 +655,10 @@ class ConfigDeploymentTransaction:
                 if selected not in {"firmware", "service", "none"}:
                     raise ValueError(f"Unsupported activation mode: {selected}")
                 self.activation = selected
+            if (self.activation != "none" or (
+                not self.plan.changed_artifacts and self.verify_existing_ready
+            )) and not callable(getattr(self.transport, "verify_active_configuration", None)):
+                raise ConfigConflictError("transport cannot verify active configuration")
             current = revalidate_config_state(self.transport, remote)
             require_conditional_writes(self.transport, self.plan, persist_root=self.snapshot_root)
             originals = {
@@ -502,11 +671,14 @@ class ConfigDeploymentTransaction:
                 kace_version=self.kace_version,
                 persist_root=self.snapshot_root,
             ) if originals else None
+            self._installation_plan(remote, validated_digest, commit=True)
+        except (WizardExit, EOFError):
+            raise
         except ConfigConflictError as exc:
-            self._preserve_proposal()
+            proposal_detail = self._preserve_proposal()
             return ConfigTransactionResult(
                 ConfigTransactionState.PRECONDITION_FAILED,
-                f"{exc}; no configuration files were written",
+                f"{exc}; no configuration files were written{proposal_detail}",
                 self.transaction_id,
             )
         except OSError as exc:
@@ -526,6 +698,7 @@ class ConfigDeploymentTransaction:
         try:
             # Snapshot persistence can take time. Check again immediately before
             # the first write; external editors do not participate in our lock.
+            check_preflight_plan()
             revalidate_config_state(self.transport, current)
             # Confirmation/snapshotting can take time. Do not publish using
             # reservation evidence from firmware bytes that have since changed.
@@ -538,10 +711,10 @@ class ConfigDeploymentTransaction:
                     raise ConfigConflictError("configuration validation changed before publication: "
                                               + "; ".join(item.message for item in validation.errors))
         except ConfigConflictError as exc:
-            self._preserve_proposal()
+            proposal_detail = self._preserve_proposal()
             return ConfigTransactionResult(
                 ConfigTransactionState.PRECONDITION_FAILED,
-                f"{exc}; no configuration files were written",
+                f"{exc}; no configuration files were written{proposal_detail}",
                 self.transaction_id,
                 self.snapshot,
             )
@@ -549,6 +722,7 @@ class ConfigDeploymentTransaction:
         try:
             for artifact in self._ordered_artifacts():
                 revalidate_config_state(self.transport, {artifact.remote_name: current[artifact.remote_name]})
+                self._require_installation_revision()
                 try:
                     self.transport.upload_if_unchanged(artifact.remote_name, artifact.content, current[artifact.remote_name])
                     self._written_names.add(artifact.remote_name)
@@ -559,18 +733,40 @@ class ConfigDeploymentTransaction:
             self._verify_plan()
             if not self.plan.changed_artifacts and self.verify_existing_ready:
                 ready, state = self._wait_ready()
-                if not ready:
-                    raise RuntimeError(f"Klipper did not become Ready (state={state})")
-                self._verify_firmware()
-                if hasattr(self.transport, "verify_active_configuration"):
-                    self.transport.verify_active_configuration(self.plan)
+                existing_verified = False
+                if ready:
+                    # A firmware identity mismatch must not be "repaired" by
+                    # another restart. Only an inactive configuration may ask
+                    # the operator to activate a previously published tree.
+                    self._verify_firmware()
+                    try:
+                        self._verify_active_configuration()
+                    except ActiveConfigurationVerificationError:
+                        if not self.allow_existing_activation:
+                            raise
+                    else:
+                        existing_verified = True
+                elif not self.allow_existing_activation:
+                    raise self._readiness_failure(state)
+                if existing_verified:
+                    self._verify_plan()
+                    self._require_installation_revision()
+                    self._emit("DONE", "configuration already installed; Klipper Ready")
+                    return ConfigTransactionResult(
+                        ConfigTransactionState.COMMITTED,
+                        "configuration already installed; Klipper Ready and firmware verified",
+                        self.transaction_id,
+                    )
+                if self.activation_selector is None:
+                    raise ConfigConflictError("existing configuration requires explicit activation approval")
+                self.output("Published files match, but active configuration is not verified; choose activation explicitly.")
+                selected = self.activation_selector()
+                if selected not in {"firmware", "service", "none"}:
+                    raise ValueError(f"Unsupported activation mode: {selected}")
+                self.activation = selected
+                check_preflight_plan()
+                revalidate_config_state(self.transport, current)
                 self._verify_plan()
-                self._emit("DONE", "configuration already installed; Klipper Ready")
-                return ConfigTransactionResult(
-                    ConfigTransactionState.COMMITTED,
-                    "configuration already installed; Klipper Ready and firmware verified",
-                    self.transaction_id,
-                )
             if self.activation == "none":
                 return ConfigTransactionResult(
                     ConfigTransactionState.DEPLOYED_PENDING_ACTIVATION,
@@ -580,19 +776,25 @@ class ConfigDeploymentTransaction:
                 )
 
             self.transport.validate_activation_target()
+            self._require_installation_revision()
             if any(item.remote_name == MOONRAKER_REMOTE for item in self.plan.changed_artifacts):
                 self._emit("WAITING_MOONRAKER", "restarting Moonraker before Klipper activation")
                 self.transport.restart_moonraker()
                 if not self._wait_moonraker():
                     raise RuntimeError("Moonraker did not recover after restart")
-            self._emit("FIRMWARE_RESTART", "restarting Klipper to activate configuration")
+                self._require_installation_revision()
+            # Preserve the historical wire phase; identify the actual request.
+            command = "RESTART" if self.activation == "firmware" else "SERVICE_RESTART"
+            self._emit("FIRMWARE_RESTART", f"{command}: activating Klipper configuration")
             self.transport.restart(self.activation)
             self._emit("VERIFYING_CONFIG", "waiting for Klipper Ready after restart")
             ready, state = self._wait_ready()
             if not ready:
-                raise RuntimeError(f"Klipper did not become Ready (state={state})")
+                raise self._readiness_failure(state)
             self._verify_firmware()
+            self._verify_active_configuration()
             self._verify_plan()
+            self._require_installation_revision()
             self._emit("DONE", "configuration activated and Klipper Ready")
             return ConfigTransactionResult(
                 ConfigTransactionState.COMMITTED,
@@ -600,13 +802,17 @@ class ConfigDeploymentTransaction:
                 self.transaction_id,
                 self.snapshot,
             )
+        except (WizardExit, EOFError):
+            raise
         except Exception as exc:
-            self._preserve_proposal()
+            proposal_detail = self._preserve_proposal()
             self._emit("CONFIG_ERROR", str(exc))
             rollback_ok, rollback_detail = self._rollback()
             state = (
                 ConfigTransactionState.FIRMWARE_FAILED
                 if isinstance(exc, FirmwareVerificationError)
+                else ConfigTransactionState.VERIFY_FAILED
+                if isinstance(exc, ActiveConfigurationVerificationError)
                 else ConfigTransactionState.ACTIVATION_FAILED
                 if "Ready" in str(exc) or "restart" in str(exc).lower()
                 else ConfigTransactionState.VERIFY_FAILED
@@ -626,6 +832,7 @@ class ConfigDeploymentTransaction:
                 detail = f"{failure_label}: {exc}; rollback succeeded: {rollback_detail}"
             else:
                 detail = f"{failure_label}: {exc}; {rollback_detail}"
+            detail += proposal_detail
             return ConfigTransactionResult(
                 state,
                 detail,
@@ -684,12 +891,20 @@ class MoonrakerConfigTransport:
             ))
         except configparser.Error as exc:
             raise ConfigConflictError("expected configuration could not be parsed; explicit activation is required") from exc
-        expected = {section: dict(parser.items(section, raw=True)) for section in parser.sections()}
+        expected = {section: dict(parser.items(section, raw=True)) for section in parser.sections()
+                    if not section.startswith("include ")}
+        # configfile.config is the loaded raw configuration, not the typed
+        # settings/defaults object. Includes and SAVE_CONFIG are already in
+        # the expected text, so extra loaded settings prove a different load.
+        extra_sections = sorted(active.keys() - expected.keys())
+        if extra_sections:
+            raise ConfigConflictError(f"active configuration has unexpected [{extra_sections[0]}]; explicit activation is required")
         for section, options in expected.items():
-            if section.startswith("include "):
-                continue
             if section not in active:
                 raise ConfigConflictError(f"active configuration is missing [{section}]; explicit activation is required")
+            extra_options = sorted(active[section].keys() - options.keys())
+            if extra_options:
+                raise ConfigConflictError(f"active configuration has unexpected [{section}] {extra_options[0]}; explicit activation is required")
             for name, value in options.items():
                 actual = active.get(section, {}).get(name)
                 # configfile.config contains raw parsed strings, not typed
@@ -707,15 +922,18 @@ class MoonrakerConfigTransport:
 
     @property
     def destination_key(self) -> tuple:
+        # Serialize writes to the same printer regardless of transport or TLS.
+        return ("moonraker", *self.activation_destination_key[1:])
+
+    @property
+    def activation_destination_key(self) -> tuple:
         from core.moonraker import _base_url
 
         endpoint = urlsplit(_base_url(self.host, self.port))
         if not endpoint.hostname or endpoint.port is None:
             raise ValueError("Moonraker configuration destination is invalid")
-        # SFTP shares this activation endpoint and therefore the same lock.
-        # Credentials and transport objects must not split one printer's lock.
         return (
-            "moonraker", endpoint.hostname.casefold().rstrip("."), endpoint.port,
+            endpoint.scheme, endpoint.hostname.casefold().rstrip("."), endpoint.port,
             endpoint.path.rstrip("/"),
         )
 
@@ -787,6 +1005,11 @@ class MoonrakerConfigTransport:
     def klipper_state(self) -> str:
         from core.moonraker import get_klipper_state
         return get_klipper_state(self.host, self.port, api_key=self.api_key)
+
+    def klipper_failure_detail(self) -> str:
+        from core.moonraker import check_klipper_ready
+        ready, detail = check_klipper_ready(self.host, self.port, api_key=self.api_key)
+        return "" if ready else detail
 
 
 class SftpConfigTransport(MoonrakerConfigTransport):
@@ -905,6 +1128,29 @@ class LocalConfigTransport:
     def validate_activation_target(self):
         pass  # Offline export has no activation endpoint.
 
+    @staticmethod
+    def _publish_new(staged, target):
+        if os.name == "nt":
+            # Windows rename is exclusive even on removable FAT filesystems.
+            os.rename(staged, target)
+        else:
+            os.link(staged, target)
+            os.unlink(staged)
+
+    def check_exclusive_create(self):
+        # Confirm support before snapshotting or publishing a multi-file export.
+        with tempfile.TemporaryDirectory(prefix=".kace-check-", dir=self.config_dir) as probe:
+            staged = os.path.join(probe, "staged")
+            with open(staged, "xb"):
+                pass
+            try:
+                self._publish_new(staged, os.path.join(probe, "published"))
+            except OSError as exc:
+                raise ConfigConflictError(
+                    "destination does not support exclusive atomic publication; "
+                    "select another filesystem for configuration export"
+                ) from exc
+
     def supports_conditional_write(self, previous):
         return previous is None
 
@@ -969,8 +1215,7 @@ class LocalConfigTransport:
                 if current != expected:
                     raise ConfigConflictError(f"concurrent configuration modification detected: {name}")
             if exclusive:
-                os.link(temporary, path)  # Atomic create-if-absent, never replace.
-                os.unlink(temporary)
+                self._publish_new(temporary, path)
             else:
                 os.replace(temporary, path)
             if os.name == "posix":
@@ -1047,7 +1292,10 @@ class LocalMoonrakerConfigTransport(LocalConfigTransport, MoonrakerConfigTranspo
 
 
 def local_moonraker_available():
-    return os.name == "posix" and os.path.isfile(os.path.expanduser("~/printer_data/config/printer.cfg"))
+    # This is a menu candidate, not activation authority. A first installation
+    # has a config directory but may not have printer.cfg yet. The transaction
+    # still validates Moonraker's active path and config root before any write.
+    return os.name == "posix" and os.path.isdir(os.path.expanduser("~/printer_data/config"))
 
 
 def configuration_transport(host, port=7125, api_key=None):

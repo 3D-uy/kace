@@ -148,7 +148,7 @@ class BuildConcurrencyTests(unittest.TestCase):
              patch("firmware.builder.validate_config", return_value=(True, "")), \
              patch("firmware.builder.create_build_inputs", side_effect=[identity("0x8000"), identity("0x7000")]), \
              patch("firmware.builder._tmp_is_noexec", return_value=False), \
-             patch("firmware.builder.subprocess.run", side_effect=[Mock(), Mock(), subprocess.CalledProcessError(1, "make", stderr="ltrans failed")]):
+             patch("firmware.builder.run_process", side_effect=[Mock(), Mock(), subprocess.CalledProcessError(1, "make", stderr="ltrans failed")]):
             (Path(temp) / "Makefile").write_text("$(PYTHON) ./scripts/buildcommands.py -d $(OUT)klipper.dict")
             result = build_firmware_orchestrator(klipper_path=temp, output_dir=str(Path(temp) / "out-copy"), config_dict={}, build_context=BuildContext(concurrency=1))
         self.assertEqual(result["status"], "error")
@@ -195,7 +195,7 @@ class BuildConcurrencyTests(unittest.TestCase):
                 if "clean" in command:
                     config.write_text('CONFIG_MCU="stm32"\nCONFIG_FLASH_START=0x7000\n')
                 return Mock(stdout="", stderr="", returncode=0)
-            with patch("firmware.builder.generate_firmware_config", return_value=(True, "")), patch("firmware.builder.validate_config", return_value=(True, "")), patch("firmware.builder.create_build_inputs", side_effect=inputs), patch("firmware.builder.subprocess.run", side_effect=make):
+            with patch("firmware.builder.generate_firmware_config", return_value=(True, "")), patch("firmware.builder.validate_config", return_value=(True, "")), patch("firmware.builder.create_build_inputs", side_effect=inputs), patch("firmware.builder.run_process", side_effect=make):
                 result = build_firmware_orchestrator(klipper_path=temp, output_dir=str(root / "published"), config_dict={}, build_context=BuildContext(concurrency=1))
             self.assertEqual(result["status"], "error")
             self.assertIn("inputs changed", result["message"])
@@ -244,7 +244,12 @@ class PhysicalPublicationTests(unittest.TestCase):
             if client.remote["untouched.cfg"] != b"reviewed":
                 raise RuntimeError("concurrent modification of untouched.cfg")
         deployer.verify_config_state = verify
-        client.firmware_restart = lambda: client.remote.update({"untouched.cfg": b"external"})
+        restart = client.firmware_restart
+        def restart_then_edit():
+            restart()
+            client.remote["untouched.cfg"] = b"external"
+        client.firmware_restart = restart_then_edit
         result = deployer.run()
         self.assertNotEqual(result.state, DeployState.DONE)
         self.assertIn("untouched.cfg", result.detail)
+        self.assertIn("active_config", client.calls)

@@ -7,6 +7,45 @@ uncommitted changes or current CI, packaging or physical qualification.
 
 [README](README.md) covers current usage; [ROADMAP](ROADMAP.md) covers pending work.
 
+## [0.10.0-rc.1] - 2026-11-16 (preparation; unpublished)
+
+- Generate plain ASCII section headings, comments, display warnings and starter
+  macro descriptions in English, Spanish and Portuguese. Preserve custom probe
+  blocks, source values and G-code.
+- Add explicit configuration-only generation and recovery from a completed
+  installation, with separate operation receipts and fresh validation. Preserve
+  the installation checkpoint and frozen recovery artifacts.
+- New installation, configuration-only publication and export use a fresh
+  generated tree. They do not merge old SAVE_CONFIG, calibration, macros or
+  includes. Review the replacement and external backups before applying it;
+  omitted macros become inert, and unrelated files are not deleted.
+- Recover interrupted runtime publication using a durable journal and shared
+  runtime locks. Official Studio launches and bootstrap diagnostic reads must
+  cooperate with that lock; older launchers and external writers still require
+  quiescence. Durable checkpoints and partial-publication diagnostics retain
+  evidence rather than reporting an incomplete transaction as success.
+- Disable force_move by default; enable it only after an explicit Advanced
+  choice. Require printable-area review, including legacy configuration recovery;
+  distinguish travel limits from unknown physical bed dimensions.
+- Bound firmware subprocess output, cancellation and identity checks. Prepare
+  the pinned Klipper source independently in each complete CI validation job.
+- Verify bootstrap checkout identity and preserve recoverable Nginx state.
+- Keep Docker preflight input copies readable inside the restricted container
+  while retaining a private host-side parent, including restrictive POSIX umasks.
+  Permission failures remain unverified; no extra container capabilities are added.
+- This is source preparation only. Immutable distribution alignment, clean-runner
+  CI, real firmware/ARM builds, package qualification and manual printer E2E are
+  pending. No new package, signature, independent reproduction or physical
+  safety qualification is claimed.
+
+- Require loaded raw configuration to match the complete effective reviewed plan,
+  including removed sections/options, before live DONE/COMPLETE; preserve pending
+  activation and conservative recovery when verification fails.
+- Require saved MCU verification evidence in checkpoints from MCU_VERIFIED onward,
+  without renewing receipts or repeating hardware verification on read.
+- Hide Moonraker API-key input; cancel before reading when terminal echo cannot
+  be disabled, and preserve READY_TO_DEPLOY after cancelled secret entry.
+
 ## [0.9.4-rc.3] - 2026-10-03
 
 - Review incompatible probe Z geometry in the wizard before preparing firmware,

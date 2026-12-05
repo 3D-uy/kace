@@ -6,7 +6,9 @@
 
 **Configuração guiada de impressoras, preparação de firmware e implantação para Klipper.**
 
-[![KACE version 0.9.4-rc.3](https://img.shields.io/badge/KACE-0.9.4--rc.3-e88c30?style=flat-square)](../../VERSION)
+[![KACE version 0.10.0-rc.1](https://img.shields.io/badge/KACE-0.10.0--rc.1-e88c30?style=flat-square)](../../VERSION)
+
+**O KACE 0.10.0-rc.1 está disponível para testes controlados em bancada.** O instalador verificado deste guia instala o runtime `7cd66e7`. A candidata publicada `ac4c6b2` passou na CI, incluindo a validação completa das configurações do Klipper. A primeira inicialização do Pi, a verificação da MCU e a colocação da impressora em serviço ainda exigem um teste físico. Aplicar uma configuração nova substitui o arquivo raiz ativo e pode descartar calibrações e includes anteriores. Verifique um backup externo antes de aplicá-la. [CI da candidata](https://github.com/3D-uy/kace/actions/runs/45678607330)
 [![Status: pre-release](https://img.shields.io/badge/status-pre--release-d29b32?style=flat-square)](#estado-do-projeto)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](../en/INSTALLATION.md)
 [![License: GPLv3](https://img.shields.io/badge/license-GPLv3-2d718f?style=flat-square)](../../LICENSE)
@@ -33,7 +35,7 @@ Seu assistente de terminal prepara firmware MCU quando suportado e acompanha a a
 | 🔌 **Escolher hardware** | Seleção de placa/MCU, motores, sondas, termistores e ventoinhas. |
 | 📄 **Gerar configuração** | `printer.cfg` e macros aplicáveis em `~/kace/`, a partir de perfis revisados e suas respostas. |
 | ⚙️ **Preparar firmware** | Compilação para as MCUs declaradas, com o método de instalação disponível e as etapas manuais necessárias. |
-| 🔎 **Revisar alterações** | Diferenças antes da aplicação, preservando valores de calibração suportados e seções do usuário. |
+| 🔎 **Revisar alterações** | Revisão da configuração nova e dos backups antes de publicar; instalação nova não mescla calibração nem includes antigos. |
 | ✅ **Aplicar e verificar** | Implantação no host e verificações de ativação e identidade de firmware exigidas. |
 
 <a id="conheça-o-assistente"></a>
@@ -42,6 +44,29 @@ Seu assistente de terminal prepara firmware MCU quando suportado e acompanha a a
 ## 🧙 Configuração guiada
 
 O assistente de terminal oferece **português, inglês e espanhol**, com modos **Iniciante** e **Avançado**.
+
+O editor de perfil permite **manter ou inverter a rotação de cada motor** em relação
+ao `dir_pin` da placa/socket, incluindo os Z independentes e o extrusor. A rota sem
+perfil oferece a mesma escolha. Só altera o `!` inicial, mantém homing e geometria
+separados e exige verificar o sentido físico.
+
+Cada opção do editor ocupa uma linha, com dicas curtas e explicações completas ao
+abrir o campo. O sentido é escolhido por motor. A orientação breve de polaridade
+preserva o menu existente; um sinal desconhecido segue provisório para conferir depois.
+
+Instalações iniciais colocam o `macros.cfg` escolhido ao lado de `printer.cfg`, com
+seu include no início, após o Mainsail. Os comentários da sonda ficam alinhados ao
+lado dos parâmetros. Calibrar Z depois mantém uma revisão breve do curso e a
+confirmação física quando necessária. Falhas de ativação mostram a causa observada;
+o reinício permite que o erro anterior do Klipper desapareça dentro do prazo existente.
+
+No código atual, os números e recomendações usam amarelo claro e as perguntas turquesa têm peso normal. Os catálogos mostram resultados numerados conforme o espaço disponível, sua quantidade visível, busca opcional em todo o catálogo e Voltar/Sair; a impressora exige uma escolha explícita. Os menus preservam a disposição contínua, as explicações em quadros e o desenho da sonda, ajustando o texto à largura do terminal. As revisões do perfil e da sonda explicam os parâmetros apresentados. O homing do perfil é reutilizado salvo ambiguidade automática. Voltar retorna a uma etapa interativa. O resumo da configuração gerada informa que a aplicação e a verificação da instalação continuam pendentes. O Crowsnest mostra seu estado observado em colunas alinhadas; sua presença não identifica quem o instalou.
+
+A seleção da placa começa com candidatas para a MCU exata; buscar outras placas é uma ação explícita. A busca de impressora pede primeiro um nome e numera as correspondências visíveis a partir de um. A instalação nova revisa e valida a árvore nova, salva arquivos existentes fora dos includes ativos e não mescla SAVE_CONFIG, calibrações nem includes anteriores. Não exclui arquivos alheios. As APIs legadas de reconciliação mantêm a preservação, mas não são a política padrão da instalação guiada.
+
+A instalação nova desvincula os ramos anteriores de sonda da árvore gerada ativa. Macros omitidas ficam em um arquivo inerte, com os bytes originais no backup. A validação se aplica à árvore nova completa; sua calibração precisa ser revisada para essa configuração. Os resumos de firmware e configuração mantêm valores brancos alinhados, títulos turquesa normais e separação entre grupos.
+
+Se o offset provisório zero conflitar com o mínimo Z, o KACE oferece preparar um mínimo compatível de zero após confirmação explícita do curso físico. A mesma revisão permite informar um offset Z conhecido de uma sonda personalizada sem alterar o curso, após validação e confirmação. A calibração desconhecida continua pendente; cancelar preserva os valores aceitos e não se inventa um offset.
 
 > **Escolher hardware** → **Configuração guiada** → **Verificar geometria**<br>
 > → **Etapas de firmware** → **Gerar configuração Klipper** → **Revisar** → **Aplicar** → **Verificar**
@@ -88,7 +113,7 @@ Para um Pi novo, comece pelo [KACE Studio](#kace-studio) ou pela [preparação m
 ### 🔒 Instalação verificada / pinned
 
 Para usar um candidato fixo com verificação do checksum do instalador, utilize o comando abaixo.
-Ele mantém a referência fixada existente e pode diferir do código atual.
+O comando verifica o SHA-256 do instalador baixado antes de executá-lo.
 
 <details>
 <summary>Mostrar o comando de instalação fixada</summary>
@@ -96,8 +121,8 @@ Ele mantém a referência fixada existente e pode diferir do código atual.
 Requer `curl` e `sha256sum`. Revise o script antes de executá-lo.
 
 ```bash
-KACE_COMMIT='95dede7906bbe7919b6b7551b18fefd05b99d1c8'
-KACE_INSTALL_SHA256='de7db74da6f6261bf28fa329067f9d3424bc3e5abde5db4dd91c3f66861f3500'
+KACE_COMMIT='7cd66e7985632670adb0c52fdaf5ad9f1ee16f84'
+KACE_INSTALL_SHA256='8321a6c9706e459dbcd8e6e29b7f8a847e2cac2c9ffd5401f6ffe268281da452'
 installer=$(mktemp)
 trap 'rm -f "$installer"' EXIT
 curl -fsSLo "$installer" "https://raw.githubusercontent.com/3D-uy/KACE/${KACE_COMMIT}/install.sh" &&
@@ -210,3 +235,7 @@ Correções no código-fonte: redirecionamentos do Moonraker são rejeitados. Co
 ## Diagnóstico de reinicializações
 
 Novas execuções do bootstrap configuram um diário persistente do Linux com orçamento de 64 MiB, retenção de sete dias e sincronização a cada 30 segundos. Após uma inicialização interrompida, use `journalctl -b -1`; registros não sincronizados antes de um travamento ou corte podem ser perdidos. Isso não diagnostica nem corrige a causa de um travamento do host.
+
+Atualização no código-fonte: no host da impressora, escolha Moonraker para instalar e verificar a configuração, inclusive na primeira instalação sem printer.cfg ativo. Exportar para uma pasta não ativa o Klipper. SSH opcional só é oferecido se sua dependência estiver disponível; o KACE nunca a instala durante a execução.
+
+A geração e retomada da configuração independente pedem confirmação da área imprimível exata do arquivo gerado e do curso configurado, inclusive com checkpoints antigos. Esta revisão não edita o checkpoint nem os arquivos congelados de recuperação; para alterar a geometria, cancelar e usar outro fluxo de geração revisado. O tamanho físico da mesa continua desconhecido. Essas alterações no código ainda exigem qualificação do candidato.

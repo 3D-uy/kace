@@ -31,6 +31,11 @@ _ap.add_argument("--auto", action="store_true", help="Non-interactive mode (CI/a
 _ap.add_argument("--dev-deploy", action="store_true", dest="dev_deploy", help="Enable dev-deploy mode")
 _ap.add_argument("--debug", action="store_true", help="Enable KACE_DEBUG verbose output")
 _ap.add_argument("--real-build", action="store_true", dest="real_build", help="Use the real system make binary")
+_configuration_action = _ap.add_mutually_exclusive_group()
+_configuration_action.add_argument("--new-configuration", metavar="OPERATION_ID", help="Generate and review a new configuration without reinstalling")
+_configuration_action.add_argument("--resume-configuration", metavar="OPERATION_ID", help="Review an interrupted configuration-only operation again")
+_ap.add_argument("--configuration-checkpoint-sha256", metavar="SHA256", help="Bind a configuration operation to the unchanged installation checkpoint")
+_ap.add_argument("--configuration-result-sha256", metavar="SHA256", help="Bind recovery to the exact interrupted configuration result")
 _ap.add_argument(
     "--board-contract-sd-deploy",
     action="store_true",
@@ -43,6 +48,13 @@ _ap.add_argument(
     help="Run one non-interactive Moonraker power operation and return JSON",
 )
 _known = _ap.parse_args() if __name__ == "__main__" else _ap.parse_args([])
+if _known.new_configuration or _known.resume_configuration:
+    if not _known.configuration_checkpoint_sha256 or _known.auto or _known.power or _known.board_contract_sd_deploy or _known.dev_deploy:
+        _ap.error("configuration-only operation requires its checkpoint hash and cannot be combined with automatic, power, firmware or development actions")
+elif _known.configuration_checkpoint_sha256:
+    _ap.error("--configuration-checkpoint-sha256 requires a configuration-only operation")
+if bool(_known.resume_configuration) != bool(_known.configuration_result_sha256):
+    _ap.error("--configuration-result-sha256 is required only with --resume-configuration")
 
 if _known.version:
     print(f"KACE {__version__}")
@@ -122,7 +134,7 @@ from core.deployer import (
 from core.banner import print_kace_banner
 from core.translations import t
 from core.display_checker import check_display_compatibility
-from core.summary import print_summary
+from core.summary import print_summary, print_installation_complete
 from core.display_warning import print_display_warning
 from core.workflow_outcome import (
     WorkflowOutcome,
@@ -154,9 +166,11 @@ from core.firmware_workflow import (
 
 
 
-def _finish(result: WorkflowResult) -> None:
+def _finish(result: WorkflowResult, *, installation_complete: bool = False) -> None:
     """Render the terminal outcome and preserve its stable exit-code contract."""
     print_workflow_result(result)
+    if installation_complete and result.ok:
+        print_installation_complete()
     raise SystemExit(result.exit_code)
 
 
@@ -215,7 +229,8 @@ def _resume_firmware_workflow():
         choices.append({"name": t("firmware.resume.verify"), "value": "verify"})
     if state is FirmwareWorkflowState.MCU_VERIFIED:
         choices.append({"name": t("firmware.resume.review_z"), "value": "review_z"})
-    if get_mode() == "Advanced":
+    from core.firmware_workflow import can_transition
+    if get_mode() == "Advanced" and can_transition(state, FirmwareWorkflowState.COMPILE_REQUIRED):
         choices.append({"name": t("firmware.resume.compile"), "value": "compile"})
     choices.append({"name": t("firmware.resume.new"), "value": "new"})
     viewed_artifact = False
@@ -270,20 +285,59 @@ def _show_prepared_firmware(checkpoint, *, view_only=False):
         finally:
             if os.path.exists(temporary):
                 os.remove(temporary)
+    import shutil
+    import textwrap
+    from core.terminal import RESET, SECTION, WARNING
+    from wcwidth import wcswidth
+
+    width = min(102, max(22, shutil.get_terminal_size((80, 24)).columns - 2))
+
+    def print_guidance(text, prefix="    "):
+        for paragraph in str(text).splitlines():
+            print(textwrap.fill(
+                paragraph, width=width, initial_indent=prefix,
+                subsequent_indent=" " * len(prefix), break_long_words=False,
+                break_on_hyphens=False,
+            ))
+
+    print(f"\n{SECTION}{t('firmware.manual.prepared_title')}{RESET}")
     if not view_only:
-        print(f"\n\033[93m[!] {t('firmware.manual.required')}\033[0m")
-    print(f"    {t('firmware.manual.artifact', path=path or t('firmware.manual.unavailable'))}")
-    print(
-        f"    {t('firmware.manual.final_filename', filename=artifact.get('final_filename') or t('firmware.manual.board_specific'))}"
-    )
+        print(WARNING, end="")
+        print_guidance(t('firmware.manual.required'))
+        print(RESET, end="")
+    labels = [t('firmware.manual.filename_label').rstrip(":"), t('firmware.manual.artifact_label').rstrip(":")]
+    column = max(wcswidth(label) for label in labels)
+    print()
+    filename = name or t('firmware.manual.board_specific')
+    print_guidance(f"{labels[0]}{' ' * (column - wcswidth(labels[0]))}: {filename}")
+    print()
+    print(f"    {SECTION}{labels[1]}:{RESET}")
+    # Paths and filenames are copyable identifiers, never prose to reflow.
+    print(f"    {WARNING}{path or t('firmware.manual.unavailable')}{RESET}")
     from core.translations import get_mode
-    for index, instruction in enumerate((artifact.get("instructions") or ())
-            if get_mode() == "Advanced" or artifact.get('transformation') is not None else (), 1):
+    instructions = (artifact.get("instructions") or ()) if (
+        not view_only or get_mode() == "Advanced" or artifact.get('transformation') is not None
+    ) else ()
+    if instructions or not view_only:
+        print()
+        print(SECTION, end="")
+        print_guidance(t('firmware.manual.instructions_label'))
+        print(RESET, end="")
+    index = 0
+    for instruction in instructions:
         text = instruction.get("text") if isinstance(instruction, dict) else str(instruction)
         if text:
-            print(f"    {index}. {text}")
+            index += 1
+            print_guidance(text, prefix=f"    {index}. ")
     if not view_only:
-        print(f"    {t('firmware.manual.next_steps')}")
+        follow_up = ['firmware.manual.power_step']
+        if index == 0:
+            follow_up.insert(0, 'firmware.manual.copy_step')
+        for key in follow_up:
+            index += 1
+            print_guidance(t(key), prefix=f"    {index}. ")
+        print()
+        print_guidance(t('firmware.manual.keep_open'))
 
 
 def _confirm_workflow_mcu_identity(assessment):
@@ -372,9 +426,59 @@ def _wait_for_manual_flash(checkpoint, user_data, *, verify_immediately=False):
         return checkpoint
 
 
+def _select_configuration_deployment():
+    """Present available routes before any transport-specific credential input."""
+    from core.config_transaction import local_moonraker_available
+    from core.deployer import ssh_deployment_available
+    from core.menu import _wrapped_prompt_lines
+
+    def explain(key):
+        print()
+        for line in _wrapped_prompt_lines(t(key)):
+            print("  " + line)
+
+    while True:
+        local_install = local_moonraker_available()
+        ssh_available = ssh_deployment_available()
+        if local_install:
+            explain("deploy.local_help")
+        if not ssh_available:
+            explain("deploy.ssh_unavailable")
+        choices = [
+            {"name": f"✅  {t('kace.deploy_none')}", "value": "none"},
+            {"name": f"📁  {t('kace.deploy_local')}", "value": "local"},
+            {"name": f"💾  {t('kace.deploy_usb')}", "value": "usb"},
+        ]
+        if ssh_available:
+            choices.append({"name": f"🔗  {t('kace.deploy_ssh')}", "value": "ssh"})
+        if local_install:
+            choices.append({"name": f"🌙  {t('deploy.local_active')}", "value": "moonraker"})
+        try:
+            selected = numbered_select(f"\n{t('kace.deploy_cfg_prompt')}", choices=choices)
+        except WizardExit:
+            return None
+        # Also guard explicit test/automatic answers and a disappearing dependency.
+        if selected == "ssh" and not ssh_deployment_available():
+            if os.environ.get("KACE_AUTO") == "1":
+                return None
+            continue
+        return selected
+
+
 def main():
+    if _known.new_configuration or _known.resume_configuration:
+        from core.configuration_operation import run_configuration_operation
+        _finish(run_configuration_operation(
+            _known.new_configuration or _known.resume_configuration,
+            _known.configuration_checkpoint_sha256,
+            resume=bool(_known.resume_configuration),
+            result_sha256=_known.configuration_result_sha256,
+        ))
     initial_checkpoint_revision = checkpoint_revision()
-    workflow_checkpoint, resume_action = _resume_firmware_workflow()
+    try:
+        workflow_checkpoint, resume_action = _resume_firmware_workflow()
+    except (WizardExit, KeyboardInterrupt, EOFError):
+        _finish(cancelled("Installation recovery cancelled."))
     if workflow_checkpoint and workflow_checkpoint.get("_discarded"):
         initial_checkpoint_revision = (initial_checkpoint_revision[0], None)
     # ── Dashboard (bypassed in CI / auto / dev modes) ─────────
@@ -418,19 +522,6 @@ def main():
                 workflow_checkpoint,
                 FirmwareWorkflowState.COMPILE_REQUIRED,
                 user_data=user_data,
-            )
-            _persist_workflow(workflow_checkpoint, user_data)
-        elif resume_action == "continue" and FirmwareWorkflowState(
-            workflow_checkpoint["state"]
-        ) is FirmwareWorkflowState.DEPLOYING:
-            # A process/SSH loss during deploy leaves the remote result
-            # uncertain.  Re-enter READY and let the idempotent transaction
-            # verify existing files, Klipper Ready, and the firmware identity.
-            workflow_checkpoint = transition_checkpoint(
-                workflow_checkpoint,
-                FirmwareWorkflowState.READY_TO_DEPLOY,
-                user_data=user_data,
-                last_error="resuming verification after an interrupted deployment",
             )
             _persist_workflow(workflow_checkpoint, user_data)
         elif resume_action == "verify" and FirmwareWorkflowState(
@@ -536,8 +627,8 @@ def main():
     print(f"\033[92m[*]\033[0m {t('kace.fetching_cfg_done', board=user_data['board'])}")
 
     # Review printer geometry before compiling firmware or regenerating config.
-    # A saved MCU verification remains authoritative while only the selected
-    # Z minimum changes; cancellation must not publish a checkpoint revision.
+    # A saved MCU verification remains authoritative after accepted Z geometry
+    # or known custom-offset edits; cancellation must not publish a revision.
     from core.wizard.steps.probe_homing import (
         review_probe_homing_geometry, validate_wizard_probe_homing_geometry,
     )
@@ -760,9 +851,11 @@ def main():
         FirmwareWorkflowState.CONFIG_GENERATED,
         FirmwareWorkflowState.READY_TO_DEPLOY,
         FirmwareWorkflowState.DEPLOYING,
-    }:
+    } or isinstance(user_data.get("macros_generated"), bool):
         generate_macros = bool(user_data.get("macros_generated"))
     else:
+        # Compatibility for pre-generation checkpoints saved before this choice
+        # became part of the wizard. Never re-ask a recorded Yes or No.
         generate_macros = yes_no(
             f"\n{t('kace.generate_macros_prompt')}",
             default=True
@@ -776,15 +869,21 @@ def main():
         FirmwareWorkflowState.CONFIG_GENERATED,
         FirmwareWorkflowState.READY_TO_DEPLOY,
         FirmwareWorkflowState.DEPLOYING,
-    } or not os.path.isfile(os.path.expanduser("~/kace/printer.cfg"))
+    }
     if needs_generation:
         print(f"\033[91m[*]\033[0m {t('kace.generating_cfg')}", end="", flush=True)
         try:
+            if workflow_checkpoint is not None and resume_action != "new":
+                from core.motion_model import printable_xy_confirmation_matches
+                from core.wizard.steps.printable_area import _step_printable_area
+                if not printable_xy_confirmation_matches(user_data):
+                    if _step_printable_area(user_data) != "confirmed":
+                        raise WizardExit()
             from core.wizard.steps.thermal import review_thermal_policy
             review_thermal_policy(parsed_data, user_data, include_macros=generate_macros)
             generate_config(parsed_data, user_data, include_macros=generate_macros)
-        except (WizardExit, KeyboardInterrupt):
-            _finish(cancelled(t("wizard.thermal.declined")))
+        except (WizardExit, EOFError, KeyboardInterrupt):
+            _finish(cancelled("Configuration review cancelled before generation."))
         except GenerationError as gen_err:
             print(f"\r\033[91m[!]\033[0m {t('kace.generating_cfg')} FAILED")
             print(f"\n\033[91mERROR:\033[0m {gen_err}")
@@ -801,10 +900,32 @@ def main():
     from core.board_auxiliary import selected_board_electrical_source, validate_board_electrical_artifact
     try:
         from core.deployer import _generated_config_bytes
-        _, hardware, _ = _generated_config_bytes()
+        _, hardware, _ = _generated_config_bytes(user_data)
         validate_board_electrical_artifact(selected_board_electrical_source(user_data), hardware)
-    except (GenerationError, OSError) as exc:
-        _finish(failed(WorkflowOutcome.PRECONDITION_FAILED, str(exc)))
+        if not needs_generation:
+            if existing_state is FirmwareWorkflowState.DEPLOYING and not workflow_checkpoint.get("installation_publication"):
+                _finish(failed(WorkflowOutcome.PRECONDITION_FAILED,
+                               "Interrupted installation has no approved publication record. Inspect the original backup "
+                               "and destination, then explicitly select a new installation."))
+            from core.motion_model import printable_xy_confirmation_matches
+            from core.wizard.steps.printable_area import _step_printable_area, frozen_printable_geometry
+            geometry = frozen_printable_geometry(cfg_path, hardware)
+            geometry["_printable_xy_confirmation"] = user_data.get("_printable_xy_confirmation")
+            if not printable_xy_confirmation_matches(geometry):
+                if _step_printable_area(geometry, allow_edit=False) != "confirmed":
+                    raise WizardExit()
+                decision = geometry["_printable_xy_confirmation"]
+                user_data.update({key: geometry[key] for key in decision})
+                user_data["_printable_xy_confirmation"] = decision
+                workflow_checkpoint = transition_checkpoint(workflow_checkpoint, existing_state, user_data=user_data)
+                _persist_workflow(workflow_checkpoint, user_data)
+    except (WizardExit, EOFError, KeyboardInterrupt):
+        _finish(cancelled("Printable-area review cancelled."))
+    except (GenerationError, ValueError, OSError) as exc:
+        detail = str(exc)
+        if existing_state is FirmwareWorkflowState.DEPLOYING:
+            detail += " Inspect the original snapshot and destination or explicitly start a new installation."
+        _finish(failed(WorkflowOutcome.PRECONDITION_FAILED, detail))
     generated_serial = extract_mcu_serial(cfg_path)
     if not generated_serial:
         _finish(failed(
@@ -842,28 +963,18 @@ def main():
     # ==========================================
     # PHASE 4: CONFIGURATION DEPLOYMENT
     # ==========================================
-    from core.config_transaction import local_moonraker_available
-    if not local_moonraker_available():
-        print(t("deploy.remote_unsupported"))
-    deploy_cfg = numbered_select(
-        f"\n{t('kace.deploy_cfg_prompt')}",
-        choices=[
-            {"name": f"✅  {t('kace.deploy_none')}",       "value": "none"},
-            {"name": f"📁  {t('kace.deploy_local')}",       "value": "local"},
-            {"name": f"💾  {t('kace.deploy_usb')}",         "value": "usb"},
-            {"name": f"🔗  {t('kace.deploy_ssh')}",         "value": "ssh"},
-            *([{"name": f"🌙  {t('deploy.local_active')}", "value": "moonraker"}] if local_moonraker_available() else []),
-        ]
-    )
+    deploy_cfg = _select_configuration_deployment()
 
     if deploy_cfg is None:
         _finish(cancelled("Configuration deployment selection cancelled."))
 
     deployment_result = None
     live_deployment = deploy_cfg in {"ssh", "moonraker"}
+    if existing_state is FirmwareWorkflowState.DEPLOYING and not live_deployment:
+        _finish(cancelled("Recovery requires the original live installation destination."))
     if live_deployment and workflow_checkpoint is not None and FirmwareWorkflowState(
         workflow_checkpoint["state"]
-    ) is not FirmwareWorkflowState.READY_TO_DEPLOY:
+    ) not in {FirmwareWorkflowState.READY_TO_DEPLOY, FirmwareWorkflowState.DEPLOYING}:
         _finish(failed(
             WorkflowOutcome.PRECONDITION_FAILED,
             f"Firmware workflow is {workflow_checkpoint['state']}; live deployment is blocked.",
@@ -896,7 +1007,7 @@ def main():
         user_data['password'] = password
         user_data['dest_path'] = dest_path
         if host and user and dest_path:
-            if workflow_checkpoint is not None:
+            if workflow_checkpoint is not None and workflow_checkpoint["state"] != FirmwareWorkflowState.DEPLOYING.value:
                 workflow_checkpoint = transition_checkpoint(
                     workflow_checkpoint, FirmwareWorkflowState.DEPLOYING
                 )
@@ -907,7 +1018,7 @@ def main():
             password = None
     elif deploy_cfg == "moonraker":
         user_data["moonraker_host"] = "127.0.0.1"
-        if workflow_checkpoint is not None:
+        if workflow_checkpoint is not None and workflow_checkpoint["state"] != FirmwareWorkflowState.DEPLOYING.value:
             workflow_checkpoint = transition_checkpoint(
                 workflow_checkpoint, FirmwareWorkflowState.DEPLOYING
             )
@@ -921,6 +1032,7 @@ def main():
             WorkflowOutcome.DEPLOYMENT_FAILED,
             "Deployment returned no terminal result.",
         ))
+    installation_complete = False
     if live_deployment and workflow_checkpoint is not None:
         if deployment_result.ok:
             workflow_checkpoint = transition_checkpoint(
@@ -929,13 +1041,13 @@ def main():
         else:
             workflow_checkpoint = transition_checkpoint(
                 workflow_checkpoint,
-                FirmwareWorkflowState.READY_TO_DEPLOY,
+                FirmwareWorkflowState.DEPLOYING if workflow_checkpoint.get("installation_publication") else FirmwareWorkflowState.READY_TO_DEPLOY,
                 last_error=deployment_result.detail,
             )
         _persist_workflow(workflow_checkpoint, user_data)
         if deployment_result.ok:
-            print("\n" + t("installation.complete"))
-    _finish(deployment_result)
+            installation_complete = True
+    _finish(deployment_result, installation_complete=installation_complete)
 
 if __name__ == "__main__":
     main()
