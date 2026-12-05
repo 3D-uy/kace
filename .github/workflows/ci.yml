@@ -26,6 +26,31 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  pi-validator:
+    name: Native printer-host validation (ARM64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      RUNTIME_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.RUNTIME_SHA }}
+          persist-credentials: false
+
+      - name: Install the reviewed runtime as the printer user
+        run: |
+          KACE_PI_PREFLIGHT=1 KACE_NO_LAUNCH=1 KACE_SOURCE_REF="$RUNTIME_SHA" \
+            KACE_EXPECTED_COMMIT="$RUNTIME_SHA" bash install.sh
+          test "$(git -C "$HOME/kace" rev-parse HEAD)" = "$RUNTIME_SHA"
+
+      - name: Load and reject real configurations through the isolated host validator
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/native-tests"
+          "$RUNNER_TEMP/native-tests/bin/python" -m pip install --require-hashes -r requirements-dev.txt
+          KACE_TEST_PI_PREFLIGHT=1 "$RUNNER_TEMP/native-tests/bin/python" -m pytest -v \
+            tests/unit/test_klipper_preflight_pi.py -k pinned_printer_host_loader
+
 
   # ── Stage 1: Syntax check ────────────────────────────────────────────────────
   lint:
